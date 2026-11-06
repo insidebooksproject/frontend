@@ -6,9 +6,12 @@ import { toast } from 'sonner';
 import { RequestList, LabelPdfNotice } from './RequestList';
 import { printRequestLabel } from '@/hooks';
 import { deleteRequest } from '@/lib/api/requests';
-import type { Request } from '@/types';
+import { getPackage } from '@/lib/api/packages';
+import { ApiError } from '@/lib/api/client';
+import type { Package, PackageItem, Request } from '@/types';
 
 vi.mock('@/lib/api/requests');
+vi.mock('@/lib/api/packages');
 vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
@@ -45,9 +48,42 @@ const mockRequests: Request[] = [
   },
 ];
 
+function book(id: number, title: string, overrides: Partial<PackageItem> = {}): PackageItem {
+  return {
+    id,
+    isbn: null,
+    title,
+    author: 'Some Author',
+    source: 'manual',
+    revision: 0,
+    registered_at: null,
+    created_at: '2026-11-05T10:00:00Z',
+    updated_at: '2026-11-05T10:00:00Z',
+    ...overrides,
+  };
+}
+
+function packageWith(items: PackageItem[], contentsRevision = items.length): Package {
+  return {
+    request: { ...mockRequests[0], contents_revision: contentsRevision },
+    items,
+    warnings: {},
+  } as unknown as Package;
+}
+
+async function openDeleteDialog() {
+  await render(
+    <QueryWrapper>
+      <RequestList requests={[mockRequests[0]]} jurisdiction="Texas" inmateId={12345} />
+    </QueryWrapper>
+  );
+  await page.getByRole('button', { name: /delete request/i }).click();
+}
+
 describe('RequestList', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getPackage).mockResolvedValue(packageWith([]));
   });
 
   it('should display "No requests yet" when list is empty', async () => {
@@ -200,7 +236,70 @@ describe('RequestList', () => {
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
 
     await expect.poll(() => vi.mocked(toast.success).mock.calls.length).toBe(1);
-    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1');
+    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', undefined);
+  });
+
+  it('lists the books and deletes them with the package', async () => {
+    vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune'), book(2, 'Emma')], 5));
+    vi.mocked(deleteRequest).mockResolvedValue(undefined);
+    await openDeleteDialog();
+
+    await expect
+      .element(page.getByText('This package has 2 books recorded.', { exact: false }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText('“Dune” by Some Author')).toBeInTheDocument();
+    await expect.element(page.getByText('“Emma” by Some Author')).toBeInTheDocument();
+    await page.getByRole('button', { name: 'Delete package and 2 books' }).click();
+
+    await expect.poll(() => vi.mocked(toast.success).mock.calls.length).toBe(1);
+    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', 5);
+    expect(toast.success).toHaveBeenCalledWith('Request and its 2 books deleted');
+  });
+
+  it('refuses a package with a book registered on the portal', async () => {
+    vi.mocked(getPackage).mockResolvedValue(
+      packageWith([book(1, 'Dune', { registered_at: '2026-11-05T12:00:00Z' })])
+    );
+    await openDeleteDialog();
+
+    await expect
+      .element(page.getByText('1 book is already registered on the TDCJ portal', { exact: false }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole('button', { name: 'Delete package and 1 book' }))
+      .toBeDisabled();
+  });
+
+  it("shows the server's reason when the delete is refused", async () => {
+    vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')]));
+    vi.mocked(deleteRequest).mockRejectedValue(
+      new ApiError(
+        409,
+        "The package's books changed since they were shown; check them and try again."
+      )
+    );
+    await openDeleteDialog();
+
+    await page.getByRole('button', { name: 'Delete package and 1 book' }).click();
+
+    await expect
+      .element(
+        page.getByText("The package's books changed since they were shown", { exact: false })
+      )
+      .toBeInTheDocument();
+    // The books are loaded again to show what's there now.
+    await expect.poll(() => vi.mocked(getPackage).mock.calls.length).toBe(2);
+  });
+
+  it('deletes a request without books when its package cannot be loaded', async () => {
+    vi.mocked(getPackage).mockRejectedValue(new ApiError(409, 'Request was tossed.'));
+    vi.mocked(deleteRequest).mockResolvedValue(undefined);
+    await openDeleteDialog();
+
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+    await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(1);
+    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', undefined);
   });
 
   it('should not show print button for tossed requests', async () => {

@@ -18,8 +18,14 @@ export async function createRequest(
   );
 }
 
-export async function deleteRequest(code: string): Promise<void> {
-  return apiDelete<void>(`/requests/${encodeURIComponent(code)}`);
+/**
+ * Delete a request. With `contentsRevision` (the package's, as shown to the
+ * volunteer), its books are deleted with it; the server refuses (409) if they
+ * changed since. Without it, a request with books is refused (409).
+ */
+export async function deleteRequest(code: string, contentsRevision?: number): Promise<void> {
+  const query = contentsRevision === undefined ? '' : `?contents_revision=${contentsRevision}`;
+  return apiDelete<void>(`/requests/${encodeURIComponent(code)}${query}`);
 }
 
 export async function getRequestLabel(code: string): Promise<Blob> {

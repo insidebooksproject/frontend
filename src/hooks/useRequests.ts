@@ -32,7 +32,8 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (code: string) => deleteRequest(code),
+    mutationFn: ({ code, contentsRevision }: { code: string; contentsRevision?: number }) =>
+      deleteRequest(code, contentsRevision),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
     },

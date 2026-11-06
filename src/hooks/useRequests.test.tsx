@@ -72,7 +72,7 @@ function DeleteRequestTest({
   const mutation = useDeleteRequest(jurisdiction, id);
   return (
     <div>
-      <button data-testid="delete-btn" onClick={() => mutation.mutate(code)}>
+      <button data-testid="delete-btn" onClick={() => mutation.mutate({ code })}>
         Delete
       </button>
       {mutation.isPending && <div>Pending</div>}
@@ -274,7 +274,7 @@ describe('useRequests', () => {
       const success = page.getByText('Success');
       await expect.element(success).toBeInTheDocument();
 
-      expect(api.deleteRequest).toHaveBeenCalledWith('TEX-12345-1');
+      expect(api.deleteRequest).toHaveBeenCalledWith('TEX-12345-1', undefined);
     });
 
     it('should invalidate inmate query on success', async () => {

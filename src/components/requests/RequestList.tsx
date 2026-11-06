@@ -13,7 +13,28 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useDeleteRequest, printRequestLabel } from '@/hooks';
-import type { Request, Jurisdiction } from '@/types';
+import { ApiError } from '@/lib/api/client';
+import { getPackage } from '@/lib/api/packages';
+import type { Request, Jurisdiction, PackageItem } from '@/types';
+
+/**
+ * The books of the package about to be deleted: being loaded, loaded (with
+ * the contents revision they were shown at), or unknown (a tossed request has
+ * no package, or loading failed; the delete then goes without books, which
+ * the server refuses if there are any).
+ */
+type DeleteContents =
+  | { status: 'loading' }
+  | { status: 'loaded'; items: PackageItem[]; revision: number }
+  | { status: 'unknown' };
+
+function deleteErrorMessage(error: unknown): string {
+  return error instanceof ApiError ? error.message : 'The request could not be deleted. Try again.';
+}
+
+function booksText(count: number): string {
+  return count === 1 ? '1 book' : `${count} books`;
+}
 
 /** Toast body offering the label PDF when the print server can't print it. */
 export function LabelPdfNotice({
@@ -58,6 +79,7 @@ export function RequestList({
 }: RequestListProps) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [requestToDelete, setRequestToDelete] = useState<string | null>(null);
+  const [deleteContents, setDeleteContents] = useState<DeleteContents>({ status: 'loading' });
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -89,23 +111,57 @@ export function RequestList({
     }
   }, [focusRequestIndex, requests]);
 
-  const handleDeleteClick = (code: string) => {
-    setRequestToDelete(code);
-    setDeleteDialogOpen(true);
+  // The request the dialog is for, so a late load for another one is dropped.
+  const deleteCode = useRef<string | null>(null);
+
+  const loadDeleteContents = (code: string) => {
+    setDeleteContents({ status: 'loading' });
+    getPackage(code).then(
+      (pkg) => {
+        if (deleteCode.current !== code) return;
+        setDeleteContents({
+          status: 'loaded',
+          items: pkg.items,
+          revision: pkg.request.contents_revision,
+        });
+      },
+      () => {
+        if (deleteCode.current === code) setDeleteContents({ status: 'unknown' });
+      }
+    );
   };
 
+  const handleDeleteClick = (code: string) => {
+    deleteRequestMutation.reset();
+    deleteCode.current = code;
+    setRequestToDelete(code);
+    setDeleteDialogOpen(true);
+    loadDeleteContents(code);
+  };
+
+  const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
+  const registeredBooks = books.filter((item) => item.registered_at);
+
   const handleConfirmDelete = async () => {
-    if (requestToDelete === null) return;
+    if (requestToDelete === null || deleteContents.status === 'loading') return;
 
     try {
-      await deleteRequestMutation.mutateAsync(requestToDelete);
+      await deleteRequestMutation.mutateAsync({
+        code: requestToDelete,
+        contentsRevision:
+          deleteContents.status === 'loaded' && deleteContents.items.length > 0
+            ? deleteContents.revision
+            : undefined,
+      });
       setDeleteDialogOpen(false);
       setRequestToDelete(null);
-      toast.success('Request deleted');
+      toast.success(
+        books.length > 0 ? `Request and its ${booksText(books.length)} deleted` : 'Request deleted'
+      );
     } catch (error) {
       console.error('Failed to delete request:', error);
-      toast.error('Failed to delete request. Please try again.');
-      // Keep dialog open on error so user can see the error message
+      // The dialog stays open with the reason; show the current books again.
+      if (error instanceof ApiError && error.status === 409) loadDeleteContents(requestToDelete);
     }
   };
 
@@ -206,13 +262,39 @@ export function RequestList({
           <DialogHeader>
             <DialogTitle>Delete Request</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete this request? This action cannot be undone.
+              {deleteContents.status === 'loading'
+                ? "Checking the package's books..."
+                : books.length > 0
+                  ? `This package has ${booksText(books.length)} recorded. Deleting it also deletes ${books.length === 1 ? 'that book' : 'these books'}. This can't be undone.`
+                  : 'Are you sure you want to delete this request? This action cannot be undone.'}
             </DialogDescription>
           </DialogHeader>
 
+          {books.length > 0 && (
+            <ul className="max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-sm">
+              {books.map((item) => (
+                <li key={item.id}>
+                  “{item.title}” by {item.author}
+                  {item.registered_at && (
+                    <span className="text-muted-foreground"> (registered on the portal)</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {registeredBooks.length > 0 && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                This package can't be deleted: {booksText(registeredBooks.length)}{' '}
+                {registeredBooks.length === 1 ? 'is' : 'are'} already registered on the TDCJ portal.
+              </AlertDescription>
+            </Alert>
+          )}
+
           {deleteRequestMutation.isError && (
             <Alert variant="destructive">
-              <AlertDescription>Failed to delete request. Please try again.</AlertDescription>
+              <AlertDescription>{deleteErrorMessage(deleteRequestMutation.error)}</AlertDescription>
             </Alert>
           )}
 
@@ -223,9 +305,17 @@ export function RequestList({
             <Button
               variant="destructive"
               onClick={handleConfirmDelete}
-              disabled={deleteRequestMutation.isPending}
+              disabled={
+                deleteRequestMutation.isPending ||
+                deleteContents.status === 'loading' ||
+                registeredBooks.length > 0
+              }
             >
-              {deleteRequestMutation.isPending ? 'Deleting...' : 'Delete'}
+              {deleteRequestMutation.isPending
+                ? 'Deleting...'
+                : books.length > 0
+                  ? `Delete package and ${booksText(books.length)}`
+                  : 'Delete'}
             </Button>
           </DialogFooter>
         </DialogContent>
