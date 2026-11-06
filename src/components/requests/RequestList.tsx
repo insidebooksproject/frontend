@@ -111,14 +111,16 @@ export function RequestList({
     }
   }, [focusRequestIndex, requests]);
 
-  // The request the dialog is for, so a late load for another one is dropped.
-  const deleteCode = useRef<string | null>(null);
+  // Each load gets a number; only the latest one's result is shown, so a late
+  // load (another request's, or an earlier opening's) can't replace it.
+  const deleteLoad = useRef(0);
 
   const loadDeleteContents = (code: string) => {
+    const load = ++deleteLoad.current;
     setDeleteContents({ status: 'loading' });
     getPackage(code).then(
       (pkg) => {
-        if (deleteCode.current !== code) return;
+        if (deleteLoad.current !== load) return;
         setDeleteContents({
           status: 'loaded',
           items: pkg.items,
@@ -126,14 +128,13 @@ export function RequestList({
         });
       },
       () => {
-        if (deleteCode.current === code) setDeleteContents({ status: 'unknown' });
+        if (deleteLoad.current === load) setDeleteContents({ status: 'unknown' });
       }
     );
   };
 
   const handleDeleteClick = (code: string) => {
     deleteRequestMutation.reset();
-    deleteCode.current = code;
     setRequestToDelete(code);
     setDeleteDialogOpen(true);
     loadDeleteContents(code);

@@ -291,6 +291,27 @@ describe('RequestList', () => {
     await expect.poll(() => vi.mocked(getPackage).mock.calls.length).toBe(2);
   });
 
+  it('shows only the latest load when the dialog is reopened', async () => {
+    let finishFirst: (pkg: Package) => void = () => {};
+    vi.mocked(getPackage)
+      .mockReturnValueOnce(
+        new Promise<Package>((resolve) => {
+          finishFirst = resolve;
+        })
+      )
+      .mockResolvedValueOnce(packageWith([book(2, 'Emma')], 7));
+    await openDeleteDialog();
+    await page.getByRole('button', { name: /cancel/i }).click();
+    await page.getByRole('button', { name: /delete request/i }).click();
+    await expect.element(page.getByText('“Emma” by Some Author')).toBeInTheDocument();
+
+    finishFirst(packageWith([book(1, 'Dune')], 3));
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(page.getByText('“Emma” by Some Author')).toBeInTheDocument();
+    expect(await page.getByText('“Dune” by Some Author').query()).toBeNull();
+  });
+
   it('deletes a request without books when its package cannot be loaded', async () => {
     vi.mocked(getPackage).mockRejectedValue(new ApiError(409, 'Request was tossed.'));
     vi.mocked(deleteRequest).mockResolvedValue(undefined);
