@@ -61,6 +61,40 @@ describe('ErrorBoundary', () => {
     }
   });
 
+  it("still reports and shows the fallback when the error's stack getter throws", async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const realFetch = window.fetch;
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    window.fetch = fetchSpy;
+    resetErrorReporting();
+    function HostileBomb(): null {
+      const error = new Error('Hostile!');
+      Object.defineProperty(error, 'stack', {
+        get() {
+          throw new Error('no stack for you');
+        },
+      });
+      throw error;
+    }
+    try {
+      await render(
+        <ErrorBoundary>
+          <HostileBomb />
+        </ErrorBoundary>
+      );
+      await expect.element(page.getByText(/something went wrong/i)).toBeInTheDocument();
+      const reports = fetchSpy.mock.calls.filter(([url]) => url === '/api/client-errors');
+      expect(reports).toHaveLength(1);
+      expect(JSON.parse(reports[0][1].body)).toMatchObject({
+        logger: 'ErrorBoundary',
+        msg: 'Error: Hostile!',
+      });
+    } finally {
+      window.fetch = realFetch;
+      consoleSpy.mockRestore();
+    }
+  });
+
   it('should render children when no error occurs', async () => {
     await render(
       <ErrorBoundary>

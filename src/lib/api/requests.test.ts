@@ -4,10 +4,12 @@ import {
   deleteRequest,
   getRequestLabel,
   getRequestLabelPdfUrl,
+  LABEL_DOWNLOAD_OPERATION,
   getInmateWarnings,
   validateRequest,
 } from './requests';
 import type { RequestCreate } from '@/types';
+import { ApiError } from './client';
 
 const mockFetch = vi.fn();
 window.fetch = mockFetch;
@@ -121,6 +123,25 @@ describe('Requests API', () => {
       );
 
       await expect(getRequestLabel('TEX-12345-1')).rejects.toThrow();
+    });
+
+    it('keeps the status and the call on the error, and its text as before', async () => {
+      mockFetch.mockResolvedValue(new Response('Label generation failed', { status: 500 }));
+
+      const error = await getRequestLabel('TEX-12345-1').catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        status: 500,
+        message: 'Label generation failed',
+        request: {
+          method: 'GET',
+          route: '/requests/:id/label',
+          operation: LABEL_DOWNLOAD_OPERATION,
+        },
+      });
+      // The toast shows `${error}`: unchanged.
+      expect(String(error)).toBe('Error: Label generation failed');
     });
   });
 
