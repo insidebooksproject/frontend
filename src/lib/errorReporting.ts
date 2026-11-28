@@ -93,10 +93,17 @@ function safely<T>(read: () => T): T | undefined {
 const SECRET = '<secret>';
 const SECRET_PATTERNS: [RegExp, string][] = [
   // An Authorization header's value.
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${SECRET}`],
-  // key=..., "token": "...", password: "several words"
+  [/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${SECRET}`],
+  // A Healthchecks ping URL: its UUID is the check's credential.
   [
-    /\b(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?)?token|secret|password|passwd|authorization|signature)(\s*["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s"'&,;)}\]]+)/gi,
+    /((?:hc-ping\.com|\/ping)\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+    `$1${SECRET}`,
+  ],
+  // key=..., "token": "...", password: "several \"quoted\" words", also
+  // inside JSON text (\"password\":\"...\"). The separator stays on one
+  // line, and a bare value stops before a stack frame's :line:col.
+  [
+    /(?<![A-Za-z0-9])(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?|session[_-]?)?token|secret|password|passwd|passphrase|authorization|signature|cookie)([ \t]*(?:\\?["'])?[ \t]*[:=][ \t]*)(?:\\"(?:\\\\\\"|[^"\n])*?(?<!\\)\\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s"'&,;)}\]#]+?(?=(?::\d+){1,2}(?=[\s)]|$)|[\s"'&,;)}\]#]|$))/gi,
     `$1$2${SECRET}`,
   ],
   // Keys with a known prefix (Anthropic/OpenAI, GitHub, Google, Tailscale,
@@ -114,8 +121,49 @@ export function redactSecrets(text: string): string {
   return SECRET_PATTERNS.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
 }
 
-/** Every string sent (msg, exc, and any in data, however deep): secrets out, well-formed. */
-function safeStrings(_key: string, value: unknown): unknown {
+const CREDENTIAL_WORDS = new Set([
+  'apikey',
+  'auth',
+  'authorization',
+  'cookie',
+  'cookies',
+  'credential',
+  'credentials',
+  'passphrase',
+  'passwd',
+  'password',
+  'pwd',
+  'secret',
+  'secrets',
+  'session',
+  'signature',
+  'token',
+  'tokens',
+]);
+
+/**
+ * Whether a field's name says it holds a credential: one of its words
+ * (`client_secret`, `x-api-key`, `accessToken`) is one of CREDENTIAL_WORDS
+ * or `api key`. `author` and the like are not.
+ */
+export function credentialKey(key: string): boolean {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return words.some(
+    (word, i) => CREDENTIAL_WORDS.has(word) || (word === 'api' && words[i + 1] === 'key')
+  );
+}
+
+/**
+ * Every value sent (msg, exc, and any in data, however deep): one under a
+ * field named for a credential replaced whole, whatever its shape; any
+ * string with its secrets out and well-formed.
+ */
+function safeValues(key: string, value: unknown): unknown {
+  if (key && credentialKey(key)) return SECRET;
   return typeof value === 'string' ? wellFormed(redactSecrets(value)) : value;
 }
 
@@ -219,11 +267,11 @@ function buildBody(report: ErrorReport): string {
     data: { ...report.data, url: pagePath() },
   };
   if (report.exc) event.exc = truncate(redactSecrets(report.exc), MAX_EXC_CHARS);
-  let body = JSON.stringify(event, safeStrings);
+  let body = JSON.stringify(event, safeValues);
   if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
     delete event.exc;
     event.data = { url: pagePath() };
-    body = JSON.stringify(event, safeStrings);
+    body = JSON.stringify(event, safeValues);
   }
   return body;
 }

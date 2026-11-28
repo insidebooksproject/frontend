@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApiError, apiGet, apiPost } from './api/client';
 import {
+  credentialKey,
   describeError,
   installErrorReporting,
   redactSecrets,
@@ -139,11 +140,67 @@ describe('errorReporting', () => {
     const body = sentBodies()[0];
     expect(body.msg).toBe('login failed: password: <secret> for TEX-00012345-1');
     expect(body.data).toEqual({
-      source: 'https://x/app.js?token=<secret>',
+      source: 'https://x/app.js?token=<secret>:1:2',
       nested: { list: ['Authorization: <secret> <secret>'] },
       name: 'JANE DOE, 123 Main St',
       url: window.location.pathname,
     });
+  });
+
+  it('replaces whole any value under a field named for a credential', () => {
+    reportError({
+      logger: 't',
+      msg: 'm',
+      data: {
+        password: 'hunter2',
+        nested: { client_secret: 's', 'x-api-key': 1234, accessToken: ['a', 'b'] },
+        auth: { user: 'u', pass: 'p' },
+        sessionId: 'abc',
+        author: 'Fyodor Dostoyevsky',
+        operation: 'api.books.get',
+      },
+    });
+    expect(sentBodies()[0].data).toEqual({
+      password: '<secret>',
+      nested: { client_secret: '<secret>', 'x-api-key': '<secret>', accessToken: '<secret>' },
+      auth: '<secret>',
+      sessionId: '<secret>',
+      author: 'Fyodor Dostoyevsky',
+      operation: 'api.books.get',
+      url: window.location.pathname,
+    });
+    expect(credentialKey('api_key')).toBe(true);
+    expect(credentialKey('apiKey')).toBe(true);
+    expect(credentialKey('authorName')).toBe(false);
+    expect(credentialKey('status')).toBe(false);
+  });
+
+  it('takes a quoted value with escaped quotes whole, also inside JSON text', () => {
+    expect(redactSecrets('password: "a\\"b c" tail')).toBe('password: <secret> tail');
+    expect(redactSecrets(JSON.stringify({ detail: { password: 'a"b c' } }))).toBe(
+      '{"detail":{"password":<secret>}}'
+    );
+    expect(redactSecrets(JSON.stringify(JSON.stringify({ password: 'a"b c d' })))).toBe(
+      '"{\\"password\\":<secret>}"'
+    );
+  });
+
+  it('keeps stack frames whole around a secret', () => {
+    // A key at the end of one line can't take the next frame.
+    expect(redactSecrets('Error: missing cookie:\n    at renderRows (https://x/app.js:1:2)')).toBe(
+      'Error: missing cookie:\n    at renderRows (https://x/app.js:1:2)'
+    );
+    // A credential in a frame's URL goes; the path and :line:col stay.
+    expect(
+      redactSecrets(
+        '    at f (https://x/app.js?api_key=abc123:10:20)\nf@https://x/a.js?token=zz9:3:4'
+      )
+    ).toBe(
+      '    at f (https://x/app.js?api_key=<secret>:10:20)\nf@https://x/a.js?token=<secret>:3:4'
+    );
+    expect(redactSecrets('GET https://hc-ping.com/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b')).toBe(
+      'GET https://hc-ping.com/<secret>'
+    );
   });
 
   it('never cuts a character in two, so the body stays valid for the server', async () => {
