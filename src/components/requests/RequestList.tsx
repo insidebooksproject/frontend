@@ -14,6 +14,8 @@ import {
 } from '@/components/ui/dialog';
 import { useDeleteRequest, printRequestLabel } from '@/hooks';
 import type { Request, Jurisdiction } from '@/types';
+import { LABEL_DOWNLOAD_OPERATION } from '@/lib/api/requests';
+import { reportUnexpectedError } from '@/lib/errorReporting';
 
 /** Toast body offering the label PDF when the print server can't print it. */
 export function LabelPdfNotice({
@@ -128,6 +130,7 @@ export function RequestList({
       onPrintLabel?.();
     } catch (error) {
       console.error('Failed to print label:', error);
+      reportUnexpectedError('RequestList.print', error, LABEL_DOWNLOAD_OPERATION);
       toast.error(`Failed to print label: ${error}`);
     }
   };

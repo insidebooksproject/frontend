@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { apiGet, apiPost, apiDelete, ApiError } from './client';
+import { apiGet, apiPost, apiDelete, ApiError, ApiParseError, routeTemplate } from './client';
 
 // Mock fetch globally
 const mockFetch = vi.fn();
@@ -19,7 +19,7 @@ describe('API Client', () => {
         })
       );
 
-      const result = await apiGet('/test');
+      const result = await apiGet('/test', 'api.test.get');
 
       expect(mockFetch).toHaveBeenCalledWith(
         expect.stringContaining('/test'),
@@ -38,7 +38,7 @@ describe('API Client', () => {
         })
       );
 
-      await expect(apiGet('/test')).rejects.toThrow(ApiError);
+      await expect(apiGet('/test', 'api.test.get')).rejects.toThrow(ApiError);
     });
 
     it('should extract error message from JSON response', async () => {
@@ -51,7 +51,7 @@ describe('API Client', () => {
       );
 
       try {
-        await apiGet('/test');
+        await apiGet('/test', 'api.test.get');
       } catch (error) {
         expect(error).toBeInstanceOf(ApiError);
         expect((error as ApiError).message).toBe('Query must be an inmate name or ID.');
@@ -70,7 +70,7 @@ describe('API Client', () => {
       );
 
       const data = { name: 'test' };
-      await apiPost('/test', data);
+      await apiPost('/test', data, 'api.test.create');
 
       expect(mockFetch).toHaveBeenCalledWith(
         expect.stringContaining('/test'),
@@ -90,7 +90,7 @@ describe('API Client', () => {
         })
       );
 
-      const result = await apiDelete('/test/1');
+      const result = await apiDelete('/test/1', 'api.test.delete');
 
       expect(mockFetch).toHaveBeenCalledWith(
         expect.stringContaining('/test/1'),
@@ -99,6 +99,41 @@ describe('API Client', () => {
         })
       );
       expect(result).toBeUndefined();
+    });
+  });
+
+  describe('error reports', () => {
+    it('turns a path into its route template', () => {
+      expect(routeTemplate('/requests/TEX-00012345-1/items/7?confirm_registered=true')).toBe(
+        '/requests/:id/items/:id'
+      );
+      expect(routeTemplate('/inmates/Texas/12345/lookups')).toBe('/inmates/:id/:id/lookups');
+      expect(routeTemplate('/inmates?query=jane%20doe')).toBe('/inmates');
+      expect(routeTemplate('/units/Texas/Wynne%20Unit')).toBe('/units/:id/:id');
+      expect(routeTemplate('/books/upc/012345678905')).toBe('/books/upc/:id');
+      expect(routeTemplate('/requests/TEX-1-1/label.pdf')).toBe('/requests/:id/label.pdf');
+    });
+
+    it('records the failed call on an ApiError', async () => {
+      mockFetch.mockResolvedValue(new Response('{"detail": "x"}', { status: 500 }));
+      const error = await apiDelete('/requests/TEX-1-1/items/3', 'api.items.delete').catch(
+        (e: unknown) => e
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).request).toEqual({
+        method: 'DELETE',
+        route: '/requests/:id/items/:id',
+        operation: 'api.items.delete',
+      });
+    });
+
+    it('throws a SyntaxError naming the call for an answer that is not JSON', async () => {
+      mockFetch.mockResolvedValue(new Response('<html></html>', { status: 200 }));
+      const error = await apiGet('/units', 'api.units.list').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(error).toBeInstanceOf(ApiParseError);
+      expect((error as ApiParseError).request.operation).toBe('api.units.list');
+      expect(String(error)).toMatch(/^SyntaxError: /);
     });
   });
 });

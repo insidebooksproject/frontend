@@ -8,5 +8,5 @@ import { apiGet } from './client';
  * tossed request.
  */
 export async function getPackage(code: string): Promise<Package> {
-  return apiGet<Package>(`/requests/${encodeURIComponent(code)}`);
+  return apiGet<Package>(`/requests/${encodeURIComponent(code)}`, 'api.packages.get');
 }

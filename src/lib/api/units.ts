@@ -2,15 +2,18 @@ import type { Unit, UnitCreate, UnitUpdate, Jurisdiction } from '@/types';
 import { apiGet, apiPost, apiPut } from './client';
 
 export async function getAllUnits(): Promise<Unit[]> {
-  return apiGet<Unit[]>('/units');
+  return apiGet<Unit[]>('/units', 'api.units.list');
 }
 
 export async function createUnit(data: UnitCreate): Promise<Unit> {
-  return apiPost<Unit>('/units', data);
+  return apiPost<Unit>('/units', data, 'api.units.create');
 }
 
 export async function getUnit(jurisdiction: Jurisdiction, name: string): Promise<Unit> {
-  return apiGet<Unit>(`/units/${encodeURIComponent(jurisdiction)}/${encodeURIComponent(name)}`);
+  return apiGet<Unit>(
+    `/units/${encodeURIComponent(jurisdiction)}/${encodeURIComponent(name)}`,
+    'api.units.get'
+  );
 }
 
 export async function updateUnit(
@@ -20,6 +23,7 @@ export async function updateUnit(
 ): Promise<Unit> {
   return apiPut<Unit>(
     `/units/${encodeURIComponent(jurisdiction)}/${encodeURIComponent(name)}`,
-    data
+    data,
+    'api.units.update'
   );
 }

@@ -10,7 +10,7 @@ export async function setPronouns(
   inmateId: number,
   data: PronounsSet
 ): Promise<InmatePronouns> {
-  return apiPut<InmatePronouns>(pronounsPath(jurisdiction, inmateId), data);
+  return apiPut<InmatePronouns>(pronounsPath(jurisdiction, inmateId), data, 'api.pronouns.set');
 }
 
 /** A POST with a body, not a DELETE: initials are required to clear. */
@@ -19,5 +19,5 @@ export async function clearPronouns(
   inmateId: number,
   data: PronounsClear
 ): Promise<void> {
-  return apiPost<void>(`${pronounsPath(jurisdiction, inmateId)}/clear`, data);
+  return apiPost<void>(`${pronounsPath(jurisdiction, inmateId)}/clear`, data, 'api.pronouns.clear');
 }

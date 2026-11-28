@@ -7,6 +7,8 @@ import { RequestList, LabelPdfNotice } from './RequestList';
 import { printRequestLabel } from '@/hooks';
 import { deleteRequest } from '@/lib/api/requests';
 import type { Request } from '@/types';
+import { ApiError } from '@/lib/api/client';
+import { resetErrorReporting } from '@/lib/errorReporting';
 
 vi.mock('@/lib/api/requests');
 vi.mock('sonner', () => ({
@@ -148,6 +150,63 @@ describe('RequestList', () => {
     await expect.poll(() => vi.mocked(toast.success).mock.calls.length).toBe(1);
     expect(printRequestLabel).toHaveBeenCalledWith('TEX-12345-1');
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('reports a label download that failed on the server, and not a missing one', async () => {
+    const realFetch = window.fetch;
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    window.fetch = fetchSpy;
+    resetErrorReporting();
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const request = {
+      method: 'GET',
+      route: '/requests/:id/label',
+      operation: 'api.labels.download',
+    };
+    try {
+      await render(
+        <QueryWrapper>
+          <RequestList requests={[mockRequests[0]]} jurisdiction="Texas" inmateId={12345} />
+        </QueryWrapper>
+      );
+      const failed = Object.assign(
+        new ApiError(500, 'Label generation failed', undefined, request),
+        {
+          name: 'Error',
+        }
+      );
+      vi.mocked(printRequestLabel).mockRejectedValueOnce(failed);
+      await page.getByRole('button', { name: /print request label/i }).click();
+      await expect.poll(() => vi.mocked(toast.error).mock.calls.length).toBe(1);
+      expect(toast.error).toHaveBeenCalledWith(
+        'Failed to print label: Error: Label generation failed'
+      );
+
+      vi.mocked(printRequestLabel).mockRejectedValueOnce(
+        new ApiError(404, 'Not found', undefined, request)
+      );
+      await page.getByRole('button', { name: /print request label/i }).click();
+      await expect.poll(() => vi.mocked(toast.error).mock.calls.length).toBe(2);
+
+      const reports = fetchSpy.mock.calls
+        .filter(([url]) => url === '/api/client-errors')
+        .map(([, init]) => JSON.parse(init.body));
+      expect(reports).toEqual([
+        expect.objectContaining({
+          logger: 'api.labels.download',
+          msg: 'GET /api/requests/:id/label failed with 500',
+          data: {
+            status: 500,
+            operation: 'api.labels.download',
+            hook: 'RequestList.print',
+            url: window.location.pathname,
+          },
+        }),
+      ]);
+    } finally {
+      window.fetch = realFetch;
+      consoleSpy.mockRestore();
+    }
   });
 
   it('should offer the label PDF as a link when the print server fails', async () => {

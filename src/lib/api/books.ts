@@ -3,7 +3,7 @@ import { ApiError, apiGet } from './client';
 
 /** Look up a book by ISBN. 422 "Not a valid ISBN.", 404 "Book not found." */
 export async function getBook(isbn: string): Promise<Book> {
-  return apiGet<Book>(`/books/${encodeURIComponent(isbn)}`);
+  return apiGet<Book>(`/books/${encodeURIComponent(isbn)}`, 'api.books.get');
 }
 
 /**
@@ -14,7 +14,10 @@ export async function getBook(isbn: string): Promise<Book> {
  */
 export async function getBookByUpc(code: string): Promise<UpcLookup> {
   try {
-    const book = await apiGet<UpcBook>(`/books/upc/${encodeURIComponent(code)}`);
+    const book = await apiGet<UpcBook>(
+      `/books/upc/${encodeURIComponent(code)}`,
+      'api.books.upc.get'
+    );
     return { status: 'found', book };
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
@@ -38,7 +41,8 @@ export async function getBookSuggestion(
   const query = new URLSearchParams({ title, author });
   try {
     const answer = await apiGet<{ suggestion: BookSuggestion | null }>(
-      `/book-suggestions?${query}`
+      `/book-suggestions?${query}`,
+      'api.book-suggestions.get'
     );
     return answer?.suggestion ?? null;
   } catch (error) {

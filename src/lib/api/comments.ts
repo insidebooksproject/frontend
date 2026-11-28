@@ -8,7 +8,8 @@ export async function createComment(
 ): Promise<Comment> {
   return apiPost<Comment>(
     `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/comments`,
-    data
+    data,
+    'api.comments.create'
   );
 }
 
@@ -18,6 +19,7 @@ export async function deleteComment(
   commentIndex: number
 ): Promise<void> {
   return apiDelete<void>(
-    `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/comments/${commentIndex}`
+    `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/comments/${commentIndex}`,
+    'api.comments.delete'
   );
 }
