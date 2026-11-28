@@ -101,9 +101,10 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   ],
   // key=..., "token": "...", password: "several \"quoted\" words", also
   // inside JSON text (\"password\":\"...\"). The separator stays on one
-  // line, and a bare value stops before a stack frame's :line:col.
+  // line; a bare value is taken whole (a stack frame's :line:col is kept
+  // apart by redactSecrets).
   [
-    /(?<![A-Za-z0-9])(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?|session[_-]?)?token|secret|password|passwd|passphrase|authorization|signature|cookie)([ \t]*(?:\\?["'])?[ \t]*[:=][ \t]*)(?:\\"(?:\\\\\\"|[^"\n])*?(?<!\\)\\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s"'&,;)}\]#]+?(?=(?::\d+){1,2}(?=[\s)]|$)|[\s"'&,;)}\]#]|$))/gi,
+    /(?<![A-Za-z0-9])(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?|session[_-]?)?token|secret|password|passwd|passphrase|authorization|signature|cookie)([ \t]*(?:\\?["'])?[ \t]*[:=][ \t]*)(?:\\"(?:\\\\\\"|[^"\n])*?(?<!\\)\\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s"'&,;)}\]#]+)/gi,
     `$1$2${SECRET}`,
   ],
   // Keys with a known prefix (Anthropic/OpenAI, GitHub, Google, Tailscale,
@@ -116,9 +117,35 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}(?![\w-])/g, SECRET],
 ];
 
-/** `text` with anything that looks like a token, key or password replaced. */
-export function redactSecrets(text: string): string {
+function redactText(text: string): string {
   return SECRET_PATTERNS.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
+}
+
+// A stack frame, Chrome's (`    at f (url:1:2)`, `    at url:1:2`) or
+// Firefox's (`f@url:1:2`), split into what comes before the URL, the URL,
+// its :line:col and what follows.
+const CHROME_FRAME = /^(\s*at\s(?:.*?\()?)(\S+?)(:\d+:\d+)(\)?\s*)$/;
+const FIREFOX_FRAME = /^([^@\s]*@)(\S+?)(:\d+:\d+)(\s*)$/;
+
+/**
+ * `text` with anything that looks like a token, key or password replaced.
+ * In a line that is a stack frame only its URL is scrubbed, so the frame
+ * keeps its :line:col; anywhere else a value is replaced whole.
+ */
+export function redactSecrets(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const frame = CHROME_FRAME.exec(line) ?? FIREFOX_FRAME.exec(line);
+      return frame ? `${frame[1]}${redactText(frame[2])}${frame[3]}${frame[4]}` : redactText(line);
+    })
+    .join('\n');
+}
+
+/** A `url:line:col` location (window.onerror's `data.source`): the URL scrubbed, the numbers kept. */
+export function redactLocation(text: string): string {
+  const match = /^(.*?)((?::\d+){1,2})$/s.exec(text);
+  return match ? `${redactSecrets(match[1])}${match[2]}` : redactSecrets(text);
 }
 
 const CREDENTIAL_WORDS = new Set([
@@ -164,7 +191,8 @@ export function credentialKey(key: string): boolean {
  */
 function safeValues(key: string, value: unknown): unknown {
   if (key && credentialKey(key)) return SECRET;
-  return typeof value === 'string' ? wellFormed(redactSecrets(value)) : value;
+  if (typeof value !== 'string') return value;
+  return wellFormed(key === 'source' ? redactLocation(value) : redactSecrets(value));
 }
 
 /** The frame lines of a JavaScript stack, without the message lines Chrome starts it with. */

@@ -4,6 +4,7 @@ import {
   credentialKey,
   describeError,
   installErrorReporting,
+  redactLocation,
   redactSecrets,
   reportUnexpectedError,
   reportError,
@@ -182,6 +183,16 @@ describe('errorReporting', () => {
     );
     expect(redactSecrets(JSON.stringify(JSON.stringify({ password: 'a"b c d' })))).toBe(
       '"{\\"password\\":<secret>}"'
+    );
+  });
+
+  it('replaces a value with numbers in it whole outside a stack frame', () => {
+    expect(redactSecrets('lookup failed: token=example:123:456 later')).toBe(
+      'lookup failed: token=<secret> later'
+    );
+    expect(redactSecrets('password=abc:1')).toBe('password=<secret>');
+    expect(redactLocation('https://x/app.js?token=abc:9:8')).toBe(
+      'https://x/app.js?token=<secret>:9:8'
     );
   });
 
