@@ -4,7 +4,6 @@ import {
   credentialKey,
   describeError,
   installErrorReporting,
-  redactLocation,
   redactSecrets,
   reportUnexpectedError,
   reportError,
@@ -141,7 +140,7 @@ describe('errorReporting', () => {
     const body = sentBodies()[0];
     expect(body.msg).toBe('login failed: password: <secret> for TEX-00012345-1');
     expect(body.data).toEqual({
-      source: 'https://x/app.js?token=<secret>:1:2',
+      source: 'https://x/app.js?token=<secret>',
       nested: { list: ['Authorization: <secret> <secret>'] },
       name: 'JANE DOE, 123 Main St',
       url: window.location.pathname,
@@ -186,32 +185,37 @@ describe('errorReporting', () => {
     );
   });
 
-  it('replaces a value with numbers in it whole outside a stack frame', () => {
+  it('replaces a credential value whole, any :digits tail included', () => {
     expect(redactSecrets('lookup failed: token=example:123:456 later')).toBe(
       'lookup failed: token=<secret> later'
     );
     expect(redactSecrets('password=abc:1')).toBe('password=<secret>');
-    expect(redactLocation('https://x/app.js?token=abc:9:8')).toBe(
-      'https://x/app.js?token=<secret>:9:8'
-    );
-  });
-
-  it('keeps stack frames whole around a secret', () => {
-    // A key at the end of one line can't take the next frame.
-    expect(redactSecrets('Error: missing cookie:\n    at renderRows (https://x/app.js:1:2)')).toBe(
-      'Error: missing cookie:\n    at renderRows (https://x/app.js:1:2)'
-    );
-    // A credential in a frame's URL goes; the path and :line:col stay.
+    // A line that looks like a stack frame is no exception.
+    expect(redactSecrets('    at token=example:123:456')).toBe('    at token=<secret>');
+    // A frame whose URL carries a credential loses its :line:col.
     expect(
       redactSecrets(
         '    at f (https://x/app.js?api_key=abc123:10:20)\nf@https://x/a.js?token=zz9:3:4'
       )
-    ).toBe(
-      '    at f (https://x/app.js?api_key=<secret>:10:20)\nf@https://x/a.js?token=<secret>:3:4'
+    ).toBe('    at f (https://x/app.js?api_key=<secret>)\nf@https://x/a.js?token=<secret>');
+  });
+
+  it('keeps the next stack frame after a key at the end of a line', () => {
+    expect(redactSecrets('Error: missing cookie:\n    at renderRows (https://x/app.js:1:2)')).toBe(
+      'Error: missing cookie:\n    at renderRows (https://x/app.js:1:2)'
     );
     expect(redactSecrets('GET https://hc-ping.com/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b')).toBe(
       'GET https://hc-ping.com/<secret>'
     );
+  });
+
+  it('scrubs a long hostile line quickly', () => {
+    for (const unit of ['at (', 'a(', 'password=\\"', 'x']) {
+      const line = unit.repeat(Math.ceil((16 * 1024) / unit.length));
+      const start = performance.now();
+      redactSecrets(line);
+      expect(performance.now() - start, unit).toBeLessThan(50);
+    }
   });
 
   it('never cuts a character in two, so the body stays valid for the server', async () => {
@@ -436,7 +440,15 @@ describe('errorReporting', () => {
       const uninstall = installErrorReporting(target);
 
       const error = new Error('uncaught');
-      target.dispatchEvent(new ErrorEvent('error', { error, message: 'Uncaught Error: uncaught' }));
+      target.dispatchEvent(
+        new ErrorEvent('error', {
+          error,
+          message: 'Uncaught Error: uncaught',
+          filename: 'https://x/app.js?token=abc#top',
+          lineno: 3,
+          colno: 4,
+        })
+      );
       const reason = new Error('rejected');
       const rejection = new Event('unhandledrejection') as PromiseRejectionEvent;
       Object.defineProperty(rejection, 'reason', { value: reason });
@@ -444,6 +456,8 @@ describe('errorReporting', () => {
       // A cross-origin script error has nothing to report.
       target.dispatchEvent(new ErrorEvent('error', { message: 'Script error.' }));
 
+      // The script's query string is left out, its line and column kept.
+      expect((sentBodies()[0].data as { source: string }).source).toBe('https://x/app.js:3:4');
       expect(sentBodies().map((body) => [body.logger, body.msg])).toEqual([
         ['window.onerror', 'Error: uncaught'],
         ['unhandledrejection', 'Error: rejected'],
