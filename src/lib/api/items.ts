@@ -11,7 +11,7 @@ function itemsPath(code: string): string {
 }
 
 export async function getPackageItems(code: string): Promise<PackageItem[]> {
-  return apiGet<PackageItem[]>(itemsPath(code));
+  return apiGet<PackageItem[]>(itemsPath(code), 'api.items.list');
 }
 
 /** Record a book in a package. 409 if the request isn't filled. */
@@ -19,7 +19,7 @@ export async function addPackageItem(
   code: string,
   data: PackageItemCreate
 ): Promise<PackageItemCreated> {
-  return apiPost<PackageItemCreated>(itemsPath(code), data);
+  return apiPost<PackageItemCreated>(itemsPath(code), data, 'api.items.create');
 }
 
 /** Edit an item. 409 if it changed since `data.revision` or is registered. */
@@ -28,7 +28,7 @@ export async function updatePackageItem(
   itemId: number,
   data: PackageItemUpdate
 ): Promise<PackageItem> {
-  return apiPut<PackageItem>(`${itemsPath(code)}/${itemId}`, data);
+  return apiPut<PackageItem>(`${itemsPath(code)}/${itemId}`, data, 'api.items.update');
 }
 
 /**
@@ -41,5 +41,5 @@ export async function deletePackageItem(
   { confirmRegistered = false }: { confirmRegistered?: boolean } = {}
 ): Promise<void> {
   const query = confirmRegistered ? '?confirm_registered=true' : '';
-  return apiDelete<void>(`${itemsPath(code)}/${itemId}${query}`);
+  return apiDelete<void>(`${itemsPath(code)}/${itemId}${query}`, 'api.items.delete');
 }

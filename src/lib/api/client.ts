@@ -1,16 +1,88 @@
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
+/**
+ * Which API call failed, for error reports: the method, the path as a route
+ * template (`/requests/:id/items`, see `routeTemplate`) and a stable
+ * operation name (`api.requests.items.get`) that the weekly digest groups by.
+ */
+export interface ApiRequestInfo {
+  method: string;
+  route: string;
+  operation: string;
+}
+
 export class ApiError extends Error {
   status: number;
   /** The response body parsed as JSON, when it was JSON. */
   body?: unknown;
+  /** The call that failed, when it went through this client. */
+  request?: ApiRequestInfo;
 
-  constructor(status: number, message: string, body?: unknown) {
+  constructor(status: number, message: string, body?: unknown, request?: ApiRequestInfo) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.body = body;
+    this.request = request;
   }
+}
+
+/**
+ * An answer (2xx) whose body isn't the JSON expected. Still a SyntaxError,
+ * with the original message, so callers that check for one see no change.
+ */
+export class ApiParseError extends SyntaxError {
+  status: number;
+  request: ApiRequestInfo;
+
+  constructor(status: number, message: string, request: ApiRequestInfo) {
+    super(message);
+    this.name = 'SyntaxError';
+    this.status = status;
+    this.request = request;
+  }
+}
+
+/** The fixed path segments of the API's routes; any other segment is an ID or code. */
+const ROUTE_WORDS = new Set([
+  'book-suggestions',
+  'books',
+  'clear',
+  'comments',
+  'delivery-latency',
+  'inmate',
+  'inmates',
+  'items',
+  'label',
+  'label.pdf',
+  'legacy',
+  'lookups',
+  'metrics',
+  'pronouns',
+  'requests',
+  'server-config',
+  'shipping-settings',
+  'units',
+  'upc',
+  'validate',
+  'warnings',
+]);
+
+/**
+ * `path` (relative to the API base) as a route template: no query string,
+ * and every segment that isn't one of the routes' fixed words replaced by
+ * `:id`, e.g. `/requests/TEX-00012345-1/items/7` -> `/requests/:id/items/:id`.
+ */
+export function routeTemplate(path: string): string {
+  const bare = path.split(/[?#]/, 1)[0];
+  return bare
+    .split('/')
+    .map((segment) => (segment === '' || ROUTE_WORDS.has(segment) ? segment : ':id'))
+    .join('/');
+}
+
+export function apiRequestInfo(method: string, path: string, operation: string): ApiRequestInfo {
+  return { method, route: routeTemplate(path), operation };
 }
 
 function parseJson(text: string): unknown {
@@ -41,7 +113,7 @@ function extractErrorMessage(text: string): string {
   }
 }
 
-async function handleResponse<T>(response: Response): Promise<T> {
+async function handleResponse<T>(response: Response, request: ApiRequestInfo): Promise<T> {
   if (!response.ok) {
     let message = response.statusText;
     let body: unknown;
@@ -57,7 +129,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
       console.error('Failed to read error response:', error);
     }
 
-    throw new ApiError(response.status, message, body);
+    throw new ApiError(response.status, message, body, request);
   }
 
   // Handle 204 No Content (no response body)
@@ -65,20 +137,32 @@ async function handleResponse<T>(response: Response): Promise<T> {
     return undefined as T;
   }
 
-  return response.json() as Promise<T>;
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new ApiParseError(response.status, error.message, request);
+    }
+    throw error;
+  }
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
+/**
+ * The API helpers each take an `operation`: a stable name for the call
+ * (`api.<resource>.<action>`), sent as the `logger` of an error report so
+ * the weekly digest can tell one failing call from another.
+ */
+export async function apiGet<T>(path: string, operation: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'GET',
     headers: {
       'Content-Type': 'application/json',
     },
   });
-  return handleResponse<T>(response);
+  return handleResponse<T>(response, apiRequestInfo('GET', path, operation));
 }
 
-export async function apiPost<T>(path: string, body: unknown): Promise<T> {
+export async function apiPost<T>(path: string, body: unknown, operation: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
     headers: {
@@ -86,10 +170,10 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
     },
     body: JSON.stringify(body),
   });
-  return handleResponse<T>(response);
+  return handleResponse<T>(response, apiRequestInfo('POST', path, operation));
 }
 
-export async function apiPut<T>(path: string, body: unknown): Promise<T> {
+export async function apiPut<T>(path: string, body: unknown, operation: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'PUT',
     headers: {
@@ -97,17 +181,17 @@ export async function apiPut<T>(path: string, body: unknown): Promise<T> {
     },
     body: JSON.stringify(body),
   });
-  return handleResponse<T>(response);
+  return handleResponse<T>(response, apiRequestInfo('PUT', path, operation));
 }
 
-export async function apiDelete<T>(path: string): Promise<T> {
+export async function apiDelete<T>(path: string, operation: string): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'DELETE',
     headers: {
       'Content-Type': 'application/json',
     },
   });
-  return handleResponse<T>(response);
+  return handleResponse<T>(response, apiRequestInfo('DELETE', path, operation));
 }
 
 export interface FieldValidationError {

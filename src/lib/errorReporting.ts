@@ -11,8 +11,15 @@
  *
  * The same message is sent at most once a minute per tab. Reporting never
  * throws and is never itself reported: a report that fails is dropped.
+ *
+ * An API failure is reported under its operation (`logger`, e.g.
+ * `api.items.create`) with a fixed message (`POST /api/requests/:id/items
+ * failed with 500`), so the digest groups it by call; its status, operation
+ * and the server's JSON `detail` (cut short) go in `data`. A body that isn't
+ * JSON (a proxy's error page) is left out, and so is anything in a report
+ * that looks like a secret (`redactSecrets`).
  */
-import { API_BASE_URL, ApiError } from './api/client';
+import { API_BASE_URL, ApiError, ApiParseError, type ApiRequestInfo } from './api/client';
 
 export const CLIENT_ERRORS_PATH = '/client-errors';
 export const APP_VERSION: string = import.meta.env.VITE_APP_VERSION || 'dev';
@@ -23,10 +30,11 @@ export const REPEAT_INTERVAL_MS = 60 * 1000;
 const MAX_BODY_BYTES = 15 * 1024;
 const MAX_MSG_CHARS = 1000;
 const MAX_EXC_CHARS = 8000;
+const MAX_DETAIL_CHARS = 300;
 const MAX_REMEMBERED = 200;
 
 export interface ErrorReport {
-  /** Where it came from, e.g. `window.onerror`, `ErrorBoundary`. */
+  /** Where it came from, e.g. `window.onerror`, `ErrorBoundary`, or an API operation. */
   logger: string;
   msg: string;
   /** The JavaScript stack, when there is one. */
@@ -58,18 +66,109 @@ function pagePath(): string {
   }
 }
 
-/**
- * `name: message` and the stack of anything thrown. The stack starts with
- * the `name: message` line, as Chrome writes it (Firefox leaves it out).
- */
-export function describeError(error: unknown): { msg: string; exc?: string } {
-  if (error instanceof Error) {
-    const msg = `${error.name}: ${error.message}`;
-    const stack = typeof error.stack === 'string' ? error.stack : '';
-    if (!stack) return { msg };
-    return { msg, exc: stack.startsWith(msg) ? stack : `${msg}\n${stack}` };
-  }
+/** `read()`, or undefined if it throws (a getter on a thrown object can). */
+function safely<T>(read: () => T): T | undefined {
   try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+const SECRET = '<secret>';
+const SECRET_PATTERNS: [RegExp, string][] = [
+  // An Authorization header's value.
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${SECRET}`],
+  // key=..., "token": "...", password: ...
+  [
+    /\b(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?)?token|secret|password|passwd|authorization|signature)(\s*["']?\s*[:=]\s*["']?)[^\s"'&,;)}\]]+/gi,
+    `$1$2${SECRET}`,
+  ],
+  // Keys with a known prefix (Anthropic/OpenAI, GitHub, Google, Tailscale,
+  // EasyPost, Slack).
+  [
+    /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AIza[\w-]{30,}|tskey-[\w-]{10,}|EZ[AT]K\w{20,}|xox[abpr]-[\w-]{10,})/g,
+    SECRET,
+  ],
+  // Any other long run of letters and digits mixed, as tokens are.
+  [/(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{32,}(?![\w-])/g, SECRET],
+];
+
+/** `text` with anything that looks like a token, key or password replaced. */
+export function redactSecrets(text: string): string {
+  return SECRET_PATTERNS.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
+}
+
+/** The frame lines of a JavaScript stack, without the message lines Chrome starts it with. */
+export function stackFrames(stack: string): string[] {
+  return stack
+    .split('\n')
+    .filter((line) => /^\s+at\s/.test(line) || /^[^@\s]*@\S+:\d+:\d+\s*$/.test(line));
+}
+
+/** The server's `detail` (or `message`, `error`) from a JSON error body, cut short, secrets out. */
+function serverDetail(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const fields = body as Record<string, unknown>;
+  const detail = fields.detail ?? fields.message ?? fields.error;
+  if (detail === undefined || detail === null) return undefined;
+  const text = typeof detail === 'string' ? detail : safely(() => JSON.stringify(detail));
+  return text ? truncate(redactSecrets(text), MAX_DETAIL_CHARS) : undefined;
+}
+
+export interface DescribedError {
+  msg: string;
+  exc?: string;
+  /** The API operation, for an API failure. */
+  logger?: string;
+  data?: Record<string, unknown>;
+}
+
+function describeApiError(
+  error: ApiError | ApiParseError,
+  request: ApiRequestInfo | undefined
+): DescribedError {
+  const parse = error instanceof ApiParseError;
+  const call = request ? `${request.method} ${API_BASE_URL}${request.route}` : 'API request';
+  const msg = parse
+    ? `${call}: unreadable answer (${error.status})`
+    : `${call} failed with ${error.status}`;
+  const stack = safely(() => error.stack);
+  const frames = typeof stack === 'string' ? stackFrames(stack) : [];
+  const data: Record<string, unknown> = { status: error.status };
+  if (request) data.operation = request.operation;
+  const detail = error instanceof ApiError ? serverDetail(error.body) : undefined;
+  if (detail) data.detail = detail;
+  return {
+    msg,
+    exc: [`${parse ? 'SyntaxError' : 'ApiError'}: ${msg}`, ...frames].join('\n'),
+    logger: request?.operation,
+    data,
+  };
+}
+
+/**
+ * What to report for anything thrown: an API failure as above; any other
+ * error as `name: message` and its stack, which starts with the
+ * `name: message` line as Chrome writes it (Firefox leaves it out). Never
+ * throws, even when the error's own getters do.
+ */
+export function describeError(error: unknown): DescribedError {
+  try {
+    if (error instanceof ApiError || error instanceof ApiParseError) {
+      return describeApiError(
+        error,
+        safely(() => error.request)
+      );
+    }
+    if (error instanceof Error) {
+      const name = safely(() => String(error.name)) ?? 'Error';
+      const message = safely(() => String(error.message)) ?? '';
+      const msg = `${name}: ${message}`;
+      const stack = safely(() => error.stack);
+      if (typeof stack !== 'string' || !stack) return { msg };
+      return { msg, exc: stack.startsWith(msg) ? stack : `${msg}\n${stack}` };
+    }
     return { msg: typeof error === 'string' ? error : `Non-Error thrown: ${String(error)}` };
   } catch {
     return { msg: 'Non-Error thrown' };
@@ -96,10 +195,10 @@ function buildBody(report: ErrorReport): string {
     app: 'frontend',
     version: APP_VERSION,
     logger: report.logger,
-    msg: truncate(report.msg, MAX_MSG_CHARS),
+    msg: truncate(redactSecrets(report.msg), MAX_MSG_CHARS),
     data: { ...report.data, url: pagePath() },
   };
-  if (report.exc) event.exc = truncate(report.exc, MAX_EXC_CHARS);
+  if (report.exc) event.exc = truncate(redactSecrets(report.exc), MAX_EXC_CHARS);
   let body = JSON.stringify(event);
   if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
     delete event.exc;
@@ -142,16 +241,46 @@ export function shouldReportQueryError(error: unknown): boolean {
   return error instanceof SyntaxError;
 }
 
-/** React Query's global `onError`: report what `shouldReportQueryError` takes. */
-export function reportQueryError(source: 'query' | 'mutation', error: unknown): void {
+/**
+ * Report `error` as caught by `hook` (`window.onerror`, `ErrorBoundary`, ...).
+ * An API failure goes under its operation, with `hook` in its data.
+ */
+export function reportCaught(hook: string, error: unknown, data?: Record<string, unknown>): void {
+  try {
+    const { logger, data: described, ...rest } = describeError(error);
+    reportError({
+      logger: logger ?? hook,
+      ...rest,
+      data: logger ? { ...described, ...data, hook } : data,
+    });
+  } catch {
+    // never throw from an error handler
+  }
+}
+
+/**
+ * Report an error a page caught and showed the volunteer, if it is one
+ * worth reporting (`shouldReportQueryError`): a 5xx or an unreadable answer.
+ * `operation` names the call if the error doesn't (an unreadable body).
+ */
+export function reportUnexpectedError(hook: string, error: unknown, operation?: string): void {
   try {
     if (!shouldReportQueryError(error)) return;
-    const data: Record<string, unknown> = {};
-    if (error instanceof ApiError) data.status = error.status;
-    reportError({ logger: `react-query.${source}`, ...describeError(error), data });
+    const { logger, data, ...rest } = describeError(error);
+    const name = logger ?? operation;
+    reportError({
+      logger: name ?? hook,
+      ...rest,
+      data: { ...data, ...(name ? { operation: name, hook } : {}) },
+    });
   } catch {
-    // never throw from a cache callback
+    // never throw from an error handler
   }
+}
+
+/** React Query's global `onError`: report what `shouldReportQueryError` takes. */
+export function reportQueryError(source: 'query' | 'mutation', error: unknown): void {
+  reportUnexpectedError(`react-query.${source}`, error);
 }
 
 /**
@@ -163,25 +292,18 @@ export function installErrorReporting(target: Window = window): () => void {
     try {
       // A cross-origin script's error carries nothing to go on.
       if (!event.error && (!event.message || event.message === 'Script error.')) return;
-      const described = event.error
-        ? describeError(event.error)
-        : { msg: event.message, exc: undefined };
       const where = event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : '';
-      reportError({
-        logger: 'window.onerror',
-        ...described,
-        data: where ? { source: where } : undefined,
-      });
+      reportCaught(
+        'window.onerror',
+        event.error ?? event.message,
+        where ? { source: where } : undefined
+      );
     } catch {
       // never throw from an error handler
     }
   };
   const onRejection = (event: PromiseRejectionEvent) => {
-    try {
-      reportError({ logger: 'unhandledrejection', ...describeError(event.reason) });
-    } catch {
-      // never throw from an error handler
-    }
+    reportCaught('unhandledrejection', event.reason);
   };
   target.addEventListener('error', onError);
   target.addEventListener('unhandledrejection', onRejection);

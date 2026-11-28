@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ApiError } from './api/client';
+import { ApiError, apiGet, apiPost } from './api/client';
 import {
+  describeError,
   installErrorReporting,
+  redactSecrets,
+  reportUnexpectedError,
   reportError,
   reportQueryError,
   resetErrorReporting,
@@ -13,7 +16,9 @@ import { createQueryClient } from './queryClient';
 const fetchSpy = vi.fn();
 
 function sentBodies(): Record<string, unknown>[] {
-  return fetchSpy.mock.calls.map(([, init]) => JSON.parse((init as RequestInit).body as string));
+  return fetchSpy.mock.calls
+    .filter(([url]) => url === '/api/client-errors')
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string));
 }
 
 describe('errorReporting', () => {
@@ -101,6 +106,48 @@ describe('errorReporting', () => {
     expect(size).toBeLessThan(16 * 1024);
   });
 
+  it('replaces anything that looks like a secret', () => {
+    reportError({
+      logger: 't',
+      msg: 'failed with api_key=abc123def456 and Bearer eyJhbGciOiJIUzI1NiJ9.payload',
+      exc: 'Error: token: "s3cr3t-value"\n at f',
+    });
+    const body = sentBodies()[0];
+    expect(body.msg).toBe('failed with api_key=<secret> and Bearer <secret>');
+    expect(body.exc).toBe('Error: token: "<secret>"\n at f');
+    expect(
+      redactSecrets('key sk-ant-api03-AbCdEfGhIjKlMnOpQrSt and EZAK0123456789abcdef0123456789')
+    ).toBe('key <secret> and <secret>');
+    expect(redactSecrets('x 3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a y')).toBe('x <secret> y');
+    // Codes, ISBNs and plain words stay.
+    expect(redactSecrets('TEX-00012345-1 9780140449136 Cannot read key of undefined')).toBe(
+      'TEX-00012345-1 9780140449136 Cannot read key of undefined'
+    );
+  });
+
+  it('describes an error whose own getters throw', () => {
+    const error = new Error('fine');
+    Object.defineProperty(error, 'stack', {
+      get() {
+        throw new Error('stack getter');
+      },
+    });
+    expect(describeError(error)).toEqual({ msg: 'Error: fine' });
+    const hostile = new Error('x');
+    Object.defineProperty(hostile, 'message', {
+      get() {
+        throw new Error('message getter');
+      },
+    });
+    expect(() => describeError(hostile)).not.toThrow();
+    const odd = {
+      toString() {
+        throw new Error('toString');
+      },
+    };
+    expect(describeError(odd)).toEqual({ msg: 'Non-Error thrown' });
+  });
+
   describe('React Query errors', () => {
     it('reports 5xx answers and parse failures only', () => {
       expect(shouldReportQueryError(new ApiError(500, 'Internal Server Error'))).toBe(true);
@@ -121,8 +168,112 @@ describe('errorReporting', () => {
       expect(sentBodies()).toEqual([
         expect.objectContaining({
           logger: 'react-query.mutation',
-          msg: 'ApiError: Internal Server Error',
+          msg: 'API request failed with 500',
           data: { status: 500, url: window.location.pathname },
+        }),
+      ]);
+    });
+
+    it('reports a failed call under its operation, with a fixed message', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ detail: 'Database is locked for TEX-00012345-1. token=abc123def' }),
+          {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )
+      );
+      const error = await apiPost(
+        '/requests/TEX-00012345-1/items',
+        { title: 'typed by a volunteer' },
+        'api.items.create'
+      ).catch((e: unknown) => e);
+      reportQueryError('mutation', error);
+
+      const body = sentBodies()[0];
+      expect(body).toMatchObject({
+        logger: 'api.items.create',
+        msg: 'POST /api/requests/:id/items failed with 503',
+        data: {
+          status: 503,
+          operation: 'api.items.create',
+          detail: 'Database is locked for TEX-00012345-1. token=<secret>',
+          hook: 'react-query.mutation',
+          url: window.location.pathname,
+        },
+      });
+      // exc keeps the frames, not the server's text a second time.
+      expect(body.exc).toMatch(/^ApiError: POST \/api\/requests\/:id\/items failed with 503\n/);
+      expect(body.exc).not.toContain('Database is locked');
+      expect(JSON.stringify(body)).not.toContain('typed by a volunteer');
+    });
+
+    it('leaves out an error page that is not JSON, and cuts a long detail short', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new Response('<html><body>502 Bad Gateway: upstream 10.0.0.5</body></html>', {
+          status: 502,
+        })
+      );
+      const proxied = await apiGet('/units', 'api.units.list').catch((e: unknown) => e);
+      reportQueryError('query', proxied);
+      const body = sentBodies()[0];
+      expect(body).toMatchObject({
+        logger: 'api.units.list',
+        msg: 'GET /api/units failed with 502',
+      });
+      expect(body.data).toEqual({
+        status: 502,
+        operation: 'api.units.list',
+        hook: 'react-query.query',
+        url: window.location.pathname,
+      });
+      expect(JSON.stringify(body)).not.toContain('Bad Gateway');
+
+      reportQueryError(
+        'query',
+        new ApiError(
+          500,
+          'x',
+          { detail: 'y'.repeat(5000) },
+          {
+            method: 'GET',
+            route: '/units',
+            operation: 'api.units.get',
+          }
+        )
+      );
+      const detail = (sentBodies()[1].data as { detail: string }).detail;
+      expect(detail.length).toBeLessThanOrEqual(301);
+    });
+
+    it('names the call when an answer does not parse', async () => {
+      fetchSpy.mockResolvedValueOnce(new Response('<html>not json</html>', { status: 200 }));
+      const error = await apiGet('/requests/TEX-00012345-1', 'api.packages.get').catch(
+        (e: unknown) => e
+      );
+      expect(error).toBeInstanceOf(SyntaxError);
+      reportQueryError('query', error);
+      expect(sentBodies()[0]).toMatchObject({
+        logger: 'api.packages.get',
+        msg: 'GET /api/requests/:id: unreadable answer (200)',
+        data: { status: 200, operation: 'api.packages.get' },
+      });
+    });
+
+    it('reports a caught 5xx under the operation it is given', () => {
+      reportUnexpectedError('RequestList.print', new ApiError(500, 'boom'), 'api.labels.download');
+      reportUnexpectedError('RequestList.print', new ApiError(404, 'gone'), 'api.labels.download');
+      reportUnexpectedError('RequestList.print', new TypeError('NetworkError'), 'x');
+      expect(sentBodies()).toEqual([
+        expect.objectContaining({
+          logger: 'api.labels.download',
+          data: {
+            status: 500,
+            operation: 'api.labels.download',
+            hook: 'RequestList.print',
+            url: window.location.pathname,
+          },
         }),
       ]);
     });

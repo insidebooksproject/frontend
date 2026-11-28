@@ -14,12 +14,13 @@ export async function createRequest(
 ): Promise<Request> {
   return apiPost<Request>(
     `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/requests`,
-    data
+    data,
+    'api.requests.create'
   );
 }
 
 export async function deleteRequest(code: string): Promise<void> {
-  return apiDelete<void>(`/requests/${encodeURIComponent(code)}`);
+  return apiDelete<void>(`/requests/${encodeURIComponent(code)}`, 'api.requests.delete');
 }
 
 export async function getRequestLabel(code: string): Promise<Blob> {
@@ -48,7 +49,8 @@ export async function getInmateWarnings(
   inmateId: number
 ): Promise<InmateWarnings> {
   return apiGet<InmateWarnings>(
-    `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/warnings`
+    `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/warnings`,
+    'api.inmates.warnings.get'
   );
 }
 
@@ -59,6 +61,7 @@ export async function validateRequest(
 ): Promise<RequestValidationWarnings> {
   return apiPost<RequestValidationWarnings>(
     `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/requests/validate`,
-    data
+    data,
+    'api.requests.validate'
   );
 }
