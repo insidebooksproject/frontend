@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { AlertCircle } from 'lucide-react';
-import { reportCaught } from '@/lib/errorReporting';
+import { reportCaught, truncate } from '@/lib/errorReporting';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -32,7 +32,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       reportCaught(
         'ErrorBoundary',
         error,
-        componentStack ? { componentStack: componentStack.slice(0, 2000) } : undefined
+        componentStack ? { componentStack: truncate(componentStack, 2000) } : undefined
       );
     } catch {
       // reporting must never break the fallback

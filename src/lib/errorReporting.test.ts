@@ -9,6 +9,7 @@ import {
   reportQueryError,
   resetErrorReporting,
   shouldReportQueryError,
+  truncate,
   REPEAT_INTERVAL_MS,
 } from './errorReporting';
 import { createQueryClient } from './queryClient';
@@ -114,7 +115,7 @@ describe('errorReporting', () => {
     });
     const body = sentBodies()[0];
     expect(body.msg).toBe('failed with api_key=<secret> and Bearer <secret>');
-    expect(body.exc).toBe('Error: token: "<secret>"\n at f');
+    expect(body.exc).toBe('Error: token: <secret>\n at f');
     expect(
       redactSecrets('key sk-ant-api03-AbCdEfGhIjKlMnOpQrSt and EZAK0123456789abcdef0123456789')
     ).toBe('key <secret> and <secret>');
@@ -123,6 +124,59 @@ describe('errorReporting', () => {
     expect(redactSecrets('TEX-00012345-1 9780140449136 Cannot read key of undefined')).toBe(
       'TEX-00012345-1 9780140449136 Cannot read key of undefined'
     );
+  });
+
+  it('takes secrets out of every string sent, however deep in data', () => {
+    reportError({
+      logger: 't',
+      msg: 'login failed: password: "correct horse battery staple" for TEX-00012345-1',
+      data: {
+        source: 'https://x/app.js?token=abc123def456:1:2',
+        nested: { list: ['Authorization: Bearer abcdefgh12345678'] },
+        name: 'JANE DOE, 123 Main St',
+      },
+    });
+    const body = sentBodies()[0];
+    expect(body.msg).toBe('login failed: password: <secret> for TEX-00012345-1');
+    expect(body.data).toEqual({
+      source: 'https://x/app.js?token=<secret>',
+      nested: { list: ['Authorization: <secret> <secret>'] },
+      name: 'JANE DOE, 123 Main St',
+      url: window.location.pathname,
+    });
+  });
+
+  it('never cuts a character in two, so the body stays valid for the server', async () => {
+    // An emoji (a surrogate pair) straddling each limit: detail's 300, msg's 1000.
+    const detail = `${'d'.repeat(299)}📦 more`;
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const error = await apiGet('/units', 'api.units.list').catch((e: unknown) => e);
+    reportQueryError('query', error);
+    reportError({
+      logger: 't',
+      msg: `${'m'.repeat(999)}📦 tail`,
+      data: { odd: 'lone \uD83D here' },
+    });
+
+    const raw = fetchSpy.mock.calls
+      .filter(([url]) => url === '/api/client-errors')
+      .map(([, init]) => (init as RequestInit).body as string);
+    expect(raw).toHaveLength(2);
+    for (const text of raw) {
+      expect(text).not.toMatch(/\\ud[89ab][0-9a-f]{2}/i);
+      expect(JSON.stringify(JSON.parse(text))).toBe(text);
+    }
+    const [first, second] = raw.map((text) => JSON.parse(text));
+    expect(first.data.detail).toBe(`${'d'.repeat(299)}…`);
+    expect(second.msg).toBe(`${'m'.repeat(999)}…`);
+    expect(second.data.odd).toBe('lone \uFFFD here');
+    expect(truncate('ab📦', 3)).toBe('ab…');
+    expect(truncate('ab📦', 4)).toBe('ab📦');
   });
 
   it('describes an error whose own getters throw', () => {

@@ -53,8 +53,23 @@ export function resetErrorReporting() {
   sending = false;
 }
 
-function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * `text` with any unpaired surrogate replaced by U+FFFD: JSON.stringify
+ * writes one as a `\udXXX` escape, which the backend's strict parser
+ * refuses (422), losing the whole report.
+ */
+export function wellFormed(text: string): string {
+  return text.replace(LONE_SURROGATE, '\uFFFD');
+}
+
+/** `text` cut to at most `max` UTF-16 units, never inside a surrogate pair. */
+export function truncate(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const code = text.charCodeAt(max - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? max - 1 : max;
+  return `${text.slice(0, end)}…`;
 }
 
 /** The page path, without the query string or fragment. */
@@ -79,9 +94,9 @@ const SECRET = '<secret>';
 const SECRET_PATTERNS: [RegExp, string][] = [
   // An Authorization header's value.
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${SECRET}`],
-  // key=..., "token": "...", password: ...
+  // key=..., "token": "...", password: "several words"
   [
-    /\b(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?)?token|secret|password|passwd|authorization|signature)(\s*["']?\s*[:=]\s*["']?)[^\s"'&,;)}\]]+/gi,
+    /\b(api[_-]?key|apikey|key|(?:access[_-]?|refresh[_-]?)?token|secret|password|passwd|authorization|signature)(\s*["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s"'&,;)}\]]+)/gi,
     `$1$2${SECRET}`,
   ],
   // Keys with a known prefix (Anthropic/OpenAI, GitHub, Google, Tailscale,
@@ -97,6 +112,11 @@ const SECRET_PATTERNS: [RegExp, string][] = [
 /** `text` with anything that looks like a token, key or password replaced. */
 export function redactSecrets(text: string): string {
   return SECRET_PATTERNS.reduce((out, [pattern, to]) => out.replace(pattern, to), text);
+}
+
+/** Every string sent (msg, exc, and any in data, however deep): secrets out, well-formed. */
+function safeStrings(_key: string, value: unknown): unknown {
+  return typeof value === 'string' ? wellFormed(redactSecrets(value)) : value;
 }
 
 /** The frame lines of a JavaScript stack, without the message lines Chrome starts it with. */
@@ -199,11 +219,11 @@ function buildBody(report: ErrorReport): string {
     data: { ...report.data, url: pagePath() },
   };
   if (report.exc) event.exc = truncate(redactSecrets(report.exc), MAX_EXC_CHARS);
-  let body = JSON.stringify(event);
+  let body = JSON.stringify(event, safeStrings);
   if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
     delete event.exc;
     event.data = { url: pagePath() };
-    body = JSON.stringify(event);
+    body = JSON.stringify(event, safeStrings);
   }
   return body;
 }
