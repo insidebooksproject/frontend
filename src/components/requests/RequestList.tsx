@@ -16,6 +16,7 @@ import { useDeleteRequest, printRequestLabel } from '@/hooks';
 import type { Request, Jurisdiction } from '@/types';
 import { LABEL_DOWNLOAD_OPERATION } from '@/lib/api/requests';
 import { reportUnexpectedError } from '@/lib/errorReporting';
+import { RequestEditDialog } from './RequestEditDialog';
 
 /** Toast body offering the label PDF when the print server can't print it. */
 export function LabelPdfNotice({
@@ -150,6 +151,7 @@ export function RequestList({
                   <th className="py-2 font-semibold">Action</th>
                   <th className="w-10" />
                   <th className="w-10" />
+                  <th className="w-10" />
                 </tr>
               </thead>
               <tbody>
@@ -179,6 +181,14 @@ export function RequestList({
                           <Printer className="h-4 w-4" />
                         </Button>
                       )}
+                    </td>
+                    <td className="py-1.5">
+                      <RequestEditDialog
+                        request={request}
+                        jurisdiction={jurisdiction}
+                        inmateId={inmateId}
+                        printButton={() => printButtonRefs.current.get(request.index)}
+                      />
                     </td>
                     <td className="py-1.5">
                       <Button

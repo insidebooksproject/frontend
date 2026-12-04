@@ -1,0 +1,345 @@
+import { useId, useRef, useState } from 'react';
+import { format } from 'date-fns';
+import { toast } from 'sonner';
+import { Calendar as CalendarIcon, Pencil } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Calendar } from '@/components/ui/calendar';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { useServerTimeZone, useUpdateRequest, useValidateRequestUpdate } from '@/hooks';
+import { ApiError } from '@/lib/api/client';
+import { calendarDate, isAfterToday, todayDateInTimeZone } from '@/lib/serverDate';
+import type {
+  Action,
+  Jurisdiction,
+  Request,
+  RequestUpdate,
+  RequestValidationWarnings,
+} from '@/types';
+import { RequestWarningList } from './RequestWarningList';
+
+const ACTIONS: Action[] = ['Filled', 'Tossed'];
+
+const FUTURE_POSTMARK_MESSAGE = "The postmark date can't be in the future.";
+
+/**
+ * Why a save failed: the server's own reason for a refusal (a 409 when the
+ * package has books, a 404 when the request is gone), else a generic one.
+ */
+function errorMessage(error: unknown): string {
+  return error instanceof ApiError ? error.message : 'The request could not be saved. Try again.';
+}
+
+interface RequestEditDialogProps {
+  request: Request;
+  jurisdiction: Jurisdiction;
+  inmateId: number;
+  /** The row's Print Label button, if it has one now. */
+  printButton?: () => HTMLElement | undefined;
+}
+
+/**
+ * A request row's Edit button and the dialog it opens, to correct the
+ * postmark date or action in place. Deleting and recreating the request
+ * instead would give it a new code and orphan the label already printed.
+ */
+export function RequestEditDialog({
+  request,
+  jurisdiction,
+  inmateId,
+  printButton,
+}: RequestEditDialogProps) {
+  const [open, setOpen] = useState(false);
+  // A tossed request saved as filled now has a label to print: on close,
+  // focus goes to its Print Label button, as after creating a filled one,
+  // instead of back to Edit.
+  const focusPrintButton = useRef(false);
+
+  const handleSaved = (before: Request, after: Request) => {
+    focusPrintButton.current = before.action === 'Tossed' && after.action === 'Filled';
+    setOpen(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button
+          size="sm"
+          variant="outline"
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          aria-label="Edit request"
+        >
+          <Pencil className="h-4 w-4" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        onCloseAutoFocus={(event) => {
+          if (!focusPrintButton.current) return;
+          focusPrintButton.current = false;
+          const button = printButton?.();
+          if (!button) return;
+          event.preventDefault();
+          button.focus();
+        }}
+      >
+        {/* Mounted only while open, so each opening starts from the request
+            as the list shows it. */}
+        <RequestEditForm
+          request={request}
+          jurisdiction={jurisdiction}
+          inmateId={inmateId}
+          onSaved={handleSaved}
+          onCancel={() => setOpen(false)}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RequestEditForm({
+  request,
+  jurisdiction,
+  inmateId,
+  onSaved,
+  onCancel,
+}: {
+  request: Request;
+  jurisdiction: Jurisdiction;
+  inmateId: number;
+  /** Called with the request as the dialog opened on it, and as saved. */
+  onSaved: (before: Request, after: Request) => void;
+  onCancel: () => void;
+}) {
+  // The request as it was when the dialog opened: Save stays off until
+  // something differs from it, even if the list reloads meanwhile.
+  const [original] = useState(request);
+  const [date, setDate] = useState(() => calendarDate(original.date_postmarked));
+  const [action, setAction] = useState<Action>(original.action);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [dateError, setDateError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<RequestValidationWarnings | null>(null);
+  // Back from the warnings, focus returns to Save, where the volunteer was.
+  const [backFromWarnings, setBackFromWarnings] = useState(false);
+
+  const id = useId();
+  const dateLabelId = `${id}-date-label`;
+  const dateButtonId = `${id}-date`;
+
+  // "Today" is the server's date, as in the create form: no postmark date
+  // after it can be picked or saved.
+  const timeZone = useServerTimeZone();
+  const today = todayDateInTimeZone(timeZone);
+
+  const updateMutation = useUpdateRequest(jurisdiction, inmateId);
+  const validateMutation = useValidateRequestUpdate();
+  const isPending = updateMutation.isPending || validateMutation.isPending;
+
+  const update: RequestUpdate = { date_postmarked: format(date, 'yyyy-MM-dd'), action };
+  const changed =
+    update.date_postmarked !== original.date_postmarked || update.action !== original.action;
+
+  // The calendar disables later days, but a date can still be in the future
+  // when saved (the server's zone arrived after it was picked, or the request
+  // was recorded with one before this check existed), so every save checks.
+  const refuseFuturePostmark = () => {
+    if (!isAfterToday(date, timeZone)) return false;
+    setDateError(FUTURE_POSTMARK_MESSAGE);
+    return true;
+  };
+
+  const save = async () => {
+    try {
+      const saved = await updateMutation.mutateAsync({ code: original.code, data: update });
+      toast.success('Request updated');
+      onSaved(original, saved);
+    } catch (err) {
+      // Unexpected failures (5xx) are reported by the query client; a
+      // refusal is the volunteer's to read, so the dialog stays open on it.
+      console.error('Failed to update request:', err);
+      setError(errorMessage(err));
+    }
+  };
+
+  // Save is disabled only when nothing changed: disabling it while a save is
+  // in flight would drop its keyboard focus, so a second press is ignored here.
+  const handleSave = async () => {
+    if (!changed || isPending) return;
+    if (refuseFuturePostmark()) return;
+    setError(null);
+
+    // As in the create form, only a Filled request is checked for warnings.
+    if (update.action === 'Tossed') {
+      await save();
+      return;
+    }
+
+    let found: RequestValidationWarnings;
+    try {
+      found = await validateMutation.mutateAsync({ code: original.code, data: update });
+    } catch (err) {
+      console.error('Failed to validate request:', err);
+      setError(errorMessage(err));
+      return;
+    }
+
+    if (found.entry_age || found.release || found.postmarkdate) {
+      setWarnings(found);
+    } else {
+      await save();
+    }
+  };
+
+  const handleSaveAnyway = async () => {
+    if (isPending) return;
+    if (refuseFuturePostmark()) {
+      setWarnings(null);
+      return;
+    }
+    setError(null);
+    await save();
+  };
+
+  const handleGoBack = () => {
+    setError(null);
+    setWarnings(null);
+    setBackFromWarnings(true);
+  };
+
+  const errorAlert = error && (
+    <Alert variant="destructive">
+      <AlertDescription>{error}</AlertDescription>
+    </Alert>
+  );
+
+  if (warnings) {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>Warnings Detected</DialogTitle>
+          <DialogDescription>
+            The following warnings were detected for this request:
+          </DialogDescription>
+        </DialogHeader>
+
+        <RequestWarningList warnings={warnings} />
+        {errorAlert}
+
+        <DialogFooter>
+          <Button type="button" variant="secondary" onClick={handleSaveAnyway}>
+            {updateMutation.isPending ? 'Saving...' : 'Save anyway'}
+          </Button>
+          {/* Going back is the safer default, as "Change to Toss" is in the
+              create form: it has both the focus and the primary styling, so
+              Enter and the look agree. */}
+          <Button type="button" onClick={handleGoBack} autoFocus>
+            Go back
+          </Button>
+        </DialogFooter>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Edit Request</DialogTitle>
+        <DialogDescription>
+          Correct the postmark date or the action. The request keeps its code, so a label already
+          printed for it stays good.
+        </DialogDescription>
+      </DialogHeader>
+
+      {errorAlert}
+
+      <div className="space-y-1">
+        <Label id={dateLabelId} className="font-semibold">
+          USPS postmark date
+        </Label>
+        <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              id={dateButtonId}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full justify-start text-left font-normal"
+              aria-labelledby={`${dateLabelId} ${dateButtonId}`}
+            >
+              <CalendarIcon className="mr-1 h-4 w-4" />
+              {update.date_postmarked}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent className="w-auto p-0">
+            {/* Picking a day closes the calendar and returns focus to the date
+                button, so the Enter that picked it can't also save. */}
+            <Calendar
+              mode="single"
+              selected={date}
+              defaultMonth={date}
+              onSelect={(picked) => {
+                setCalendarOpen(false);
+                if (!picked) return;
+                setDateError(null);
+                setDate(picked);
+              }}
+              today={today}
+              disabled={{ after: today }}
+              endMonth={today}
+            />
+          </PopoverContent>
+        </Popover>
+        {dateError && (
+          <p role="alert" className="text-sm text-red-500">
+            {dateError}
+          </p>
+        )}
+      </div>
+
+      <fieldset>
+        <legend className="mb-2 text-sm font-semibold">Action</legend>
+        <div className="flex gap-6">
+          {ACTIONS.map((option) => (
+            <div key={option} className="flex items-center gap-2">
+              <input
+                id={`${id}-action-${option}`}
+                type="radio"
+                name={`${id}-action`}
+                value={option}
+                checked={action === option}
+                onChange={() => setAction(option)}
+                className="h-4 w-4"
+              />
+              <Label htmlFor={`${id}-action-${option}`} className="font-normal">
+                {option}
+              </Label>
+            </div>
+          ))}
+        </div>
+      </fieldset>
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="button" onClick={handleSave} disabled={!changed} autoFocus={backFromWarnings}>
+          {updateMutation.isPending
+            ? 'Saving...'
+            : validateMutation.isPending
+              ? 'Checking...'
+              : 'Save'}
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
