@@ -31,12 +31,21 @@ export function todayInTimeZone(timeZone: string, now: Date = new Date()): strin
 }
 
 /**
+ * A `yyyy-MM-dd` date as a local-midnight Date, the form the calendar uses for
+ * its days; `format(date, 'yyyy-MM-dd')` gives the same text back. (`new
+ * Date(text)` reads it as UTC midnight, which is the day before west of UTC.)
+ */
+export function calendarDate(text: string): Date {
+  const [year, month, day] = text.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+/**
  * Today in `timeZone` as a local-midnight Date, the form the calendar uses for
  * its days.
  */
 export function todayDateInTimeZone(timeZone: string, now: Date = new Date()): Date {
-  const [year, month, day] = todayInTimeZone(timeZone, now).split('-').map(Number);
-  return new Date(year, month - 1, day);
+  return calendarDate(todayInTimeZone(timeZone, now));
 }
 
 /** Whether a calendar date (read in the browser's zone) is after today in `timeZone`. */

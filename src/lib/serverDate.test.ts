@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { format } from 'date-fns';
 import {
   DEFAULT_TIME_ZONE,
+  calendarDate,
   isAfterToday,
   resolveTimeZone,
   todayDateInTimeZone,
@@ -17,6 +19,21 @@ describe('todayInTimeZone', () => {
     expect(todayInTimeZone('Asia/Tokyo', CHICAGO_EVENING)).toBe('2026-01-16');
     expect(todayInTimeZone('Pacific/Honolulu', CHICAGO_EVENING)).toBe('2026-01-15');
   });
+});
+
+describe('calendarDate', () => {
+  it('is local midnight on the given day, whatever the browser zone', () => {
+    const date = calendarDate('2024-12-20');
+    expect([date.getFullYear(), date.getMonth(), date.getDate()]).toEqual([2024, 11, 20]);
+    expect([date.getHours(), date.getMinutes()]).toEqual([0, 0]);
+  });
+
+  it.each(['2024-12-20', '2024-01-01', '2024-02-29', '2024-03-10', '2024-11-03', '2024-12-31'])(
+    'formats back to the same text: %s',
+    (text) => {
+      expect(format(calendarDate(text), 'yyyy-MM-dd')).toBe(text);
+    }
+  );
 });
 
 describe('todayDateInTimeZone', () => {
