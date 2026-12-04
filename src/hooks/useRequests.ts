@@ -1,14 +1,16 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   createRequest,
+  updateRequest,
   deleteRequest,
   getRequestLabel,
   getRequestLabelPdfUrl,
   getInmateWarnings,
   validateRequest,
+  validateRequestUpdate,
 } from '@/lib/api';
 import { printLabelViaPrintServer } from '@/lib/printServer';
-import type { Jurisdiction, RequestCreate } from '@/types';
+import type { Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
 
 export function useInmateWarnings(jurisdiction: Jurisdiction, inmateId: number) {
   return useQuery({
@@ -28,6 +30,22 @@ export function useCreateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   });
 }
 
+/**
+ * Correct a request in place. Resolves once the inmate's requests have been
+ * reloaded, so the list already shows the edit (and, for a request now
+ * Filled, its Print Label button) when the edit dialog closes.
+ */
+export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
+      updateRequest(code, data),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] }),
+  });
+}
+
 export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
   const queryClient = useQueryClient();
 
@@ -42,6 +60,13 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
 export function useValidateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   return useMutation({
     mutationFn: (data: RequestCreate) => validateRequest(jurisdiction, inmateId, data),
+  });
+}
+
+export function useValidateRequestUpdate() {
+  return useMutation({
+    mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
+      validateRequestUpdate(code, data),
   });
 }
 

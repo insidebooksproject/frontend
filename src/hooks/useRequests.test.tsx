@@ -7,13 +7,15 @@ import {
   useCreateRequest,
   useDeleteRequest,
   useValidateRequest,
+  useUpdateRequest,
+  useValidateRequestUpdate,
   printRequestLabel,
 } from './useRequests';
 import * as api from '@/lib/api';
 import * as printServer from '@/lib/printServer';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import type { Jurisdiction, RequestCreate } from '@/types';
+import type { Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
 
 // Mock the API module
 vi.mock('@/lib/api', () => ({
@@ -21,6 +23,8 @@ vi.mock('@/lib/api', () => ({
   createRequest: vi.fn(),
   deleteRequest: vi.fn(),
   validateRequest: vi.fn(),
+  updateRequest: vi.fn(),
+  validateRequestUpdate: vi.fn(),
   getRequestLabel: vi.fn(),
   getRequestLabelPdfUrl: vi.fn((code: string) => `/api/requests/${code}/label.pdf`),
 }));
@@ -101,6 +105,48 @@ function ValidateRequestTest({
       {mutation.data && <div data-testid="result">{JSON.stringify(mutation.data)}</div>}
     </div>
   );
+}
+
+function UpdateRequestTest({
+  jurisdiction,
+  id,
+  code,
+  data,
+}: {
+  jurisdiction: Jurisdiction;
+  id: number;
+  code: string;
+  data: RequestUpdate;
+}) {
+  const mutation = useUpdateRequest(jurisdiction, id);
+  return (
+    <div>
+      <button onClick={() => mutation.mutate({ code, data })}>Mutate</button>
+      {mutation.isPending && <div>Pending</div>}
+      {mutation.isSuccess && <div>Success</div>}
+      {mutation.isError && <div>Error: {(mutation.error as Error).message}</div>}
+    </div>
+  );
+}
+
+function ValidateRequestUpdateTest({ code, data }: { code: string; data: RequestUpdate }) {
+  const mutation = useValidateRequestUpdate();
+  return (
+    <div>
+      <button onClick={() => mutation.mutate({ code, data })}>Mutate</button>
+      {mutation.isSuccess && <div>Success</div>}
+      {mutation.data && <div data-testid="result">{JSON.stringify(mutation.data)}</div>}
+    </div>
+  );
+}
+
+function testQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
 }
 
 describe('useRequests', () => {
@@ -419,6 +465,115 @@ describe('useRequests', () => {
       await expect.element(success).toBeInTheDocument();
 
       // Validation should NOT invalidate queries
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('useUpdateRequest', () => {
+    const updated = {
+      index: 1,
+      code: 'TEX-12345-1',
+      date_postmarked: '2024-12-19',
+      date_processed: '2024-12-21',
+      action: 'Filled' as const,
+    };
+    const data: RequestUpdate = { date_postmarked: '2024-12-19', action: 'Filled' };
+
+    it('updates the request by its code and invalidates the inmate query', async () => {
+      const queryClient = testQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      vi.mocked(api.updateRequest).mockResolvedValue(updated);
+
+      await render(
+        <UpdateRequestTest jurisdiction="Federal" id={67890} code="FED-1" data={data} />,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByText('Success')).toBeInTheDocument();
+      expect(api.updateRequest).toHaveBeenCalledWith('FED-1', data);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inmates', 'Federal', 67890] });
+    });
+
+    it("succeeds only once the inmate's requests have been reloaded", async () => {
+      const queryClient = testQueryClient();
+      vi.mocked(api.updateRequest).mockResolvedValue(updated);
+      let finishReload = () => {};
+      let loads = 0;
+      const loadInmate = () => {
+        loads += 1;
+        if (loads === 1) return Promise.resolve('before');
+        return new Promise<string>((resolve) => {
+          finishReload = () => resolve('after');
+        });
+      };
+      function InmateQuery() {
+        const { data: inmate } = useQuery({
+          queryKey: ['inmates', 'Texas', 12345],
+          queryFn: loadInmate,
+        });
+        return <div>Inmate: {inmate}</div>;
+      }
+
+      await render(
+        <>
+          <InmateQuery />
+          <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />
+        </>,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await expect.element(page.getByText('Inmate: before')).toBeInTheDocument();
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.poll(() => loads).toBe(2);
+      await expect.element(page.getByText('Pending')).toBeInTheDocument();
+      finishReload();
+      await expect.element(page.getByText('Success')).toBeInTheDocument();
+      await expect.element(page.getByText('Inmate: after')).toBeInTheDocument();
+    });
+
+    it("shows the server's refusal as the error", async () => {
+      vi.mocked(api.updateRequest).mockRejectedValue(
+        new Error('Request has books recorded; delete them first.')
+      );
+
+      await render(
+        <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />,
+        { wrapper: createWrapper() }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect
+        .element(page.getByText('Error: Request has books recorded; delete them first.'))
+        .toBeInTheDocument();
+    });
+  });
+
+  describe('useValidateRequestUpdate', () => {
+    it('validates the edit by the request code without invalidating anything', async () => {
+      const queryClient = testQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const warnings = { postmarkdate: 'Another request was filled recently' };
+      vi.mocked(api.validateRequestUpdate).mockResolvedValue(warnings);
+      const data: RequestUpdate = { date_postmarked: '2024-12-19', action: 'Filled' };
+
+      await render(<ValidateRequestUpdateTest code="TEX-12345-1" data={data} />, {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        ),
+      });
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByTestId('result')).toHaveTextContent(JSON.stringify(warnings));
+      expect(api.validateRequestUpdate).toHaveBeenCalledWith('TEX-12345-1', data);
       expect(invalidateSpy).not.toHaveBeenCalled();
     });
   });
