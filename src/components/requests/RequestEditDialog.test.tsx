@@ -355,24 +355,25 @@ describe('RequestEditDialog', () => {
   });
 
   it('focuses the Print Label button of a tossed request saved as filled', async () => {
-    let requests = [tossed];
-    route = (method, path, body) => {
-      if (method === 'GET' && path === '/api/inmates/Texas/12345') {
-        return { status: 200, body: { requests } };
-      }
+    let loads = 0;
+    route = (method, _path, body) => {
       if (method === 'POST') return { status: 200, body: {} };
-      if (method === 'PUT') {
-        requests = [{ ...tossed, ...(body as object) }];
-        return { status: 200, body: requests[0] };
-      }
+      if (method === 'PUT') return { status: 200, body: { ...tossed, ...(body as object) } };
     };
-    // The inmate page's list, reloaded through the query the save invalidates.
+    // The inmate page's list, from the inmate query the save updates. Only
+    // the first load answers: the button must come from the saved request
+    // put in the cache, not from the reload, which never comes back here.
     function InmateRequests() {
       const { data } = useQuery({
         queryKey: ['inmates', 'Texas', 12345],
-        queryFn: async () => (await (await fetch('/api/inmates/Texas/12345')).json()).requests,
+        queryFn: () => {
+          loads += 1;
+          return loads === 1 ? { requests: [tossed] } : new Promise<never>(() => {});
+        },
       });
-      return data ? <RequestList requests={data} jurisdiction="Texas" inmateId={12345} /> : null;
+      return data ? (
+        <RequestList requests={data.requests} jurisdiction="Texas" inmateId={12345} />
+      ) : null;
     }
     await render(
       <QueryWrapper>
@@ -386,5 +387,6 @@ describe('RequestEditDialog', () => {
 
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Print request label' })).toHaveFocus();
+    expect(loads).toBe(2);
   });
 });

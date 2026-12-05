@@ -499,24 +499,27 @@ describe('useRequests', () => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inmates', 'Federal', 67890] });
     });
 
-    it("succeeds only once the inmate's requests have been reloaded", async () => {
+    it('puts the saved request in the cached inmate and succeeds before the reload', async () => {
       const queryClient = testQueryClient();
       vi.mocked(api.updateRequest).mockResolvedValue(updated);
-      let finishReload = () => {};
+      const other = { ...updated, index: 2, code: 'TEX-12345-2', date_postmarked: '2024-12-01' };
+      const before = { requests: [{ ...updated, date_postmarked: '2024-12-20' }, other] };
       let loads = 0;
+      // The first load answers; the reload the edit starts never does.
       const loadInmate = () => {
         loads += 1;
-        if (loads === 1) return Promise.resolve('before');
-        return new Promise<string>((resolve) => {
-          finishReload = () => resolve('after');
-        });
+        return loads === 1 ? Promise.resolve(before) : new Promise<never>(() => {});
       };
       function InmateQuery() {
         const { data: inmate } = useQuery({
           queryKey: ['inmates', 'Texas', 12345],
           queryFn: loadInmate,
         });
-        return <div>Inmate: {inmate}</div>;
+        return (
+          <div>
+            Postmarks: {inmate?.requests.map((request) => request.date_postmarked).join(', ')}
+          </div>
+        );
       }
 
       await render(
@@ -530,14 +533,13 @@ describe('useRequests', () => {
           ),
         }
       );
-      await expect.element(page.getByText('Inmate: before')).toBeInTheDocument();
+      await expect.element(page.getByText('Postmarks: 2024-12-20, 2024-12-01')).toBeInTheDocument();
       await page.getByRole('button', { name: 'Mutate' }).click();
 
-      await expect.poll(() => loads).toBe(2);
-      await expect.element(page.getByText('Pending')).toBeInTheDocument();
-      finishReload();
       await expect.element(page.getByText('Success')).toBeInTheDocument();
-      await expect.element(page.getByText('Inmate: after')).toBeInTheDocument();
+      await expect.element(page.getByText('Postmarks: 2024-12-19, 2024-12-01')).toBeInTheDocument();
+      // The reload was started, in the background.
+      expect(loads).toBe(2);
     });
 
     it("shows the server's refusal as the error", async () => {

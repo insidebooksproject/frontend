@@ -10,7 +10,7 @@ import {
   validateRequestUpdate,
 } from '@/lib/api';
 import { printLabelViaPrintServer } from '@/lib/printServer';
-import type { Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
+import type { Inmate, Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
 
 export function useInmateWarnings(jurisdiction: Jurisdiction, inmateId: number) {
   return useQuery({
@@ -31,9 +31,12 @@ export function useCreateRequest(jurisdiction: Jurisdiction, inmateId: number) {
 }
 
 /**
- * Correct a request in place. Resolves once the inmate's requests have been
- * reloaded, so the list already shows the edit (and, for a request now
- * Filled, its Print Label button) when the edit dialog closes.
+ * Correct a request in place. The saved request replaces its row in the
+ * cached inmate (`useInmate`'s query) at once, so the list shows the edit
+ * (and, for a request now Filled, its Print Label button) when the edit
+ * dialog closes; the inmate and its warnings then reload in the background,
+ * not awaited: the edit has committed, and a slow or failed reload must not
+ * hold the dialog at "Saving...".
  */
 export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   const queryClient = useQueryClient();
@@ -41,8 +44,19 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   return useMutation({
     mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
       updateRequest(code, data),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] }),
+    onSuccess: (saved) => {
+      queryClient.setQueryData<Inmate>(
+        ['inmates', jurisdiction, inmateId],
+        (inmate) =>
+          inmate && {
+            ...inmate,
+            requests: inmate.requests.map((request) =>
+              request.code === saved.code ? saved : request
+            ),
+          }
+      );
+      void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+    },
   });
 }
 
