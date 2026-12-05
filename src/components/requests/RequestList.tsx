@@ -157,7 +157,7 @@ export function RequestList({
               <tbody>
                 {sortedRequests.map((request) => (
                   <tr
-                    key={request.index}
+                    key={request.code}
                     className="group border-b last:border-b-0 hover:bg-muted/50"
                     title={`Processed ${request.date_processed}`}
                   >

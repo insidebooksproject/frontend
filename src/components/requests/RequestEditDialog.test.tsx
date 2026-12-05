@@ -263,6 +263,34 @@ describe('RequestEditDialog', () => {
     consoleSpy.mockRestore();
   });
 
+  it("closes an open editor when the list becomes another inmate's", async () => {
+    // Another inmate's page, e.g. reached with the browser's back button,
+    // whose request has the same index (and here the same postmark).
+    const other: Request = { ...filled, code: 'TEX-67890-1' };
+    const screen = await render(
+      <QueryWrapper>
+        <RequestList requests={[filled]} jurisdiction="Texas" inmateId={12345} />
+      </QueryWrapper>
+    );
+    await openEdit('2026-01-10');
+
+    await screen.rerender(
+      <QueryWrapper>
+        <RequestList requests={[other]} jurisdiction="Texas" inmateId={67890} />
+      </QueryWrapper>
+    );
+
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    await openEdit('2026-01-10');
+    await page.getByRole('radio', { name: 'Tossed' }).click();
+    route = (method, path, body) => {
+      if (method === 'PUT') return { status: 200, body: { ...other, ...(body as object) } };
+    };
+    await saveButton().click();
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    expect(writes().map(({ path }) => path)).toEqual(['/api/requests/TEX-67890-1']);
+  });
+
   it("offers no day after today in the server's zone", async () => {
     await renderList([filled]);
     await openEdit('2026-01-10');
