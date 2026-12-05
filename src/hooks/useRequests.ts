@@ -45,6 +45,9 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   return useMutation({
     mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
       updateRequest(code, data),
+    // Offline, react-query would hold the PUT and send it on reconnect, long
+    // after the dialog could be gone; sent at once, it fails at once instead.
+    networkMode: 'always',
     onSuccess: (saved) => {
       queryClient.setQueryData<Inmate>(
         ['inmates', jurisdiction, inmateId],
@@ -96,6 +99,8 @@ export function useValidateRequestUpdate(jurisdiction: Jurisdiction, inmateId: n
   return useMutation({
     mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
       validateRequestUpdate(code, data),
+    // As for the save: never held until the browser is back online.
+    networkMode: 'always',
     onError: (error) => {
       if (error instanceof ApiError && error.status === 404) {
         void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });

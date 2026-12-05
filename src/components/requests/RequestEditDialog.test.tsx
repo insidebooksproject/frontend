@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
 import { page, userEvent } from 'vitest/browser';
-import { useQuery } from '@tanstack/react-query';
+import { onlineManager, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { QueryWrapper } from '@/test/utils';
 import { RequestList } from './RequestList';
@@ -605,6 +605,48 @@ describe('RequestEditDialog', () => {
       await expect
         .element(row.getByRole('cell', { name: 'Tossed', includeHidden: true }))
         .toBeInTheDocument();
+    });
+
+    // Offline, fetch fails without an answer. The list loads first: react-query
+    // would hold its own load too.
+    const offline = () => {
+      throw new TypeError('NetworkError when attempting to fetch resource.');
+    };
+
+    it('fails at once while the browser is offline, instead of saving on reconnect', async () => {
+      route = (method) => (method === 'PUT' ? offline() : undefined);
+      await renderInmate([filled], [filled]);
+      await openEdit('2026-01-10');
+      await page.getByRole('radio', { name: 'Tossed' }).click();
+      onlineManager.setOnline(false);
+      try {
+        await saveButton().click();
+
+        await expect.element(page.getByRole('dialog').getByText(UNCONFIRMED)).toBeInTheDocument();
+        expect(writes().map(({ method }) => method)).toEqual(['PUT']);
+        await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+      } finally {
+        onlineManager.setOnline(true);
+      }
+      // Nothing held back is sent on reconnect.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(writes().map(({ method }) => method)).toEqual(['PUT']);
+    });
+
+    it('checks for warnings at once while the browser is offline', async () => {
+      route = (method) => (method === 'POST' ? offline() : undefined);
+      await renderInmate([tossed], [tossed]);
+      await openEdit('2026-01-12');
+      await page.getByRole('radio', { name: 'Filled' }).click();
+      onlineManager.setOnline(false);
+      try {
+        await saveButton().click();
+
+        await expect.element(page.getByRole('dialog').getByText(GENERIC)).toBeInTheDocument();
+        expect(writes().map(({ method }) => method)).toEqual(['POST']);
+      } finally {
+        onlineManager.setOnline(true);
+      }
     });
 
     it('reloads the list when the request was deleted elsewhere', async () => {
