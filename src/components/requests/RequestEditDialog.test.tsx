@@ -372,6 +372,69 @@ describe('RequestEditDialog', () => {
       expect(writes().map(({ method }) => method)).toEqual(['POST']);
     });
 
+    describe('during the closing animation', () => {
+      // The tests load no stylesheet, so the dialog has no exit animation and
+      // unmounts at once. This one keeps a closed dialog mounted (Radix waits
+      // for its animation to end), with the focus where it was, as the app's
+      // own fade-out does for 200 ms.
+      let style: HTMLStyleElement;
+
+      beforeEach(() => {
+        style = document.createElement('style');
+        style.textContent = `
+          @keyframes hold-closing { from { opacity: 1; } to { opacity: 1; } }
+          [data-slot='dialog-content'][data-state='closed'] { animation: hold-closing 2s; }
+        `;
+        document.head.append(style);
+      });
+
+      afterEach(() => {
+        style.remove();
+      });
+
+      it('ignores Enter on Save after Escape', async () => {
+        route = (method, _path, body) => {
+          if (method === 'PUT') return { status: 200, body: { ...filled, ...(body as object) } };
+        };
+        await renderList([filled]);
+        await openEdit('2026-01-10');
+        await page.getByRole('radio', { name: 'Tossed' }).click();
+        (saveButton().element() as HTMLElement).focus();
+
+        await userEvent.keyboard('{Escape}');
+        // Still mounted, closing, and Save still has the focus.
+        const closing = document.querySelector("[data-slot='dialog-content']");
+        expect(closing?.getAttribute('data-state')).toBe('closed');
+        expect(document.activeElement?.textContent).toBe('Save');
+        await userEvent.keyboard('{Enter}');
+        await new Promise((resolve) => setTimeout(resolve, 200));
+
+        expect(writes()).toEqual([]);
+        expect(toast.success).not.toHaveBeenCalled();
+      });
+
+      it('ignores Enter on Save anyway after Escape', async () => {
+        route = (method, _path, body) => {
+          if (method === 'POST') return { status: 200, body: { postmarkdate: 'Too soon' } };
+          if (method === 'PUT') return { status: 200, body: { ...tossed, ...(body as object) } };
+        };
+        await renderList([tossed]);
+        await openEdit('2026-01-12');
+        await page.getByRole('radio', { name: 'Filled' }).click();
+        await saveButton().click();
+        const saveAnyway = page.getByRole('button', { name: 'Save anyway' });
+        (saveAnyway.element() as HTMLElement).focus();
+
+        await userEvent.keyboard('{Escape}');
+        expect(document.activeElement?.textContent).toBe('Save anyway');
+        await userEvent.keyboard('{Enter}');
+        await new Promise((resolve) => setTimeout(resolve, 200));
+
+        expect(writes().map(({ method }) => method)).toEqual(['POST']);
+        expect(toast.success).not.toHaveBeenCalled();
+      });
+    });
+
     it("can't be dismissed once the save is sent, until its outcome is known", async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const put = later();

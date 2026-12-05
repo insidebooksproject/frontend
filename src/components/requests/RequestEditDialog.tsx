@@ -245,6 +245,8 @@ function RequestEditForm({
   };
 
   const save = async (payload: RequestUpdate) => {
+    // The last check before the PUT is sent: a dismissed opening never saves.
+    if (signal.aborted) return;
     setPhase('saving');
     onSaving(true);
     try {
@@ -273,9 +275,11 @@ function RequestEditForm({
 
   // Save is disabled only when nothing changed: disabling it while a save is
   // in flight would drop its keyboard focus, so a second press is ignored here.
-  // The payload is fixed now: the check, its warnings and the save all use it.
+  // So is a press once the dialog is dismissed: the form stays mounted, with
+  // the focus, during the closing animation. The payload is fixed now: the
+  // check, its warnings and the save all use it.
   const handleSave = async () => {
-    if (!changed || submitting.current) return;
+    if (signal.aborted || !changed || submitting.current) return;
     const payload = update;
     if (refuseLatePostmark(payload)) return;
     submitting.current = true;
@@ -308,7 +312,7 @@ function RequestEditForm({
   };
 
   const handleSaveAnyway = async () => {
-    if (!warned || submitting.current) return;
+    if (signal.aborted || !warned || submitting.current) return;
     const { payload } = warned;
     if (refuseLatePostmark(payload)) {
       setWarned(null);
