@@ -32,6 +32,22 @@ const ACTIONS: Action[] = ['Filled', 'Tossed'];
 
 const FUTURE_POSTMARK_MESSAGE = "The postmark date can't be in the future.";
 
+function afterProcessedMessage(processed: string): string {
+  return `The postmark date can't be after the day the request was processed, ${processed}.`;
+}
+
+/**
+ * The last day (`yyyy-MM-dd`) a request saved with `action` can be
+ * postmarked: today, and not after the day it was processed. At intake both
+ * are at most today, but an edit days later mustn't move the postmark past
+ * the processed day. A Tossed request saved as Filled is processed again on
+ * the day of the save (the server sets it), so only today bounds it.
+ */
+function lastPostmarkDay(original: Request, action: Action, today: string): string {
+  if (original.action === 'Tossed' && action === 'Filled') return today;
+  return original.date_processed < today ? original.date_processed : today;
+}
+
 const SAVE_FAILED_MESSAGE = 'The request could not be saved. Try again.';
 
 const SAVE_UNCONFIRMED_MESSAGE =
@@ -149,6 +165,7 @@ function RequestEditForm({
   // after it can be picked or saved.
   const timeZone = useServerTimeZone();
   const today = todayDateInTimeZone(timeZone);
+  const lastDay = calendarDate(lastPostmarkDay(original, action, todayInTimeZone(timeZone)));
 
   const updateMutation = useUpdateRequest(jurisdiction, inmateId);
   const validateMutation = useValidateRequestUpdate(jurisdiction, inmateId);
@@ -162,12 +179,20 @@ function RequestEditForm({
   const changed =
     update.date_postmarked !== original.date_postmarked || update.action !== original.action;
 
-  // The calendar disables later days, but a date can still be in the future
-  // when saved (the server's zone arrived after it was picked, or the request
-  // was recorded with one before this check existed), so every save checks.
-  const refuseFuturePostmark = () => {
-    if (update.date_postmarked <= todayInTimeZone(timeZone)) return false;
-    setDateError(FUTURE_POSTMARK_MESSAGE);
+  // The calendar disables later days, but a date can still be too late when
+  // saved (the server's zone arrived after it was picked, the action changed
+  // after it, or the request was recorded with one before these checks
+  // existed), so every save checks. A future date has its own message.
+  const refuseLatePostmark = () => {
+    const todayText = todayInTimeZone(timeZone);
+    const { date_postmarked: postmark } = update;
+    if (postmark > todayText) {
+      setDateError(FUTURE_POSTMARK_MESSAGE);
+    } else if (postmark > lastPostmarkDay(original, update.action, todayText)) {
+      setDateError(afterProcessedMessage(original.date_processed));
+    } else {
+      return false;
+    }
     return true;
   };
 
@@ -190,7 +215,7 @@ function RequestEditForm({
   // in flight would drop its keyboard focus, so a second press is ignored here.
   const handleSave = async () => {
     if (!changed || isPending) return;
-    if (refuseFuturePostmark()) return;
+    if (refuseLatePostmark()) return;
     setError(null);
 
     // As in the create form, only a Filled request is checked for warnings.
@@ -217,7 +242,7 @@ function RequestEditForm({
 
   const handleSaveAnyway = async () => {
     if (isPending) return;
-    if (refuseFuturePostmark()) {
+    if (refuseLatePostmark()) {
       setWarnings(null);
       return;
     }
@@ -309,8 +334,8 @@ function RequestEditForm({
                 setPicked(day);
               }}
               today={today}
-              disabled={{ after: today }}
-              endMonth={today}
+              disabled={{ after: lastDay }}
+              endMonth={lastDay}
             />
           </PopoverContent>
         </Popover>

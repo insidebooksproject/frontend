@@ -422,7 +422,7 @@ describe('RequestEditDialog', () => {
   });
 
   it("offers no day after today in the server's zone", async () => {
-    await renderList([filled]);
+    await renderList([{ ...filled, date_processed: '2026-01-15' }]);
     await openEdit('2026-01-10');
 
     await dateButton().click();
@@ -447,10 +447,78 @@ describe('RequestEditDialog', () => {
 
     // Picking a valid date clears the message.
     await dateButton().click();
-    await day('15th').click();
+    await day('14th').click();
     await expect
       .element(page.getByText("The postmark date can't be in the future."))
       .not.toBeInTheDocument();
+  });
+
+  it('offers no day after the day the request was processed', async () => {
+    await renderList([filled]);
+    await openEdit('2026-01-10');
+
+    await dateButton().click();
+    await expect.element(day('14th')).toBeEnabled();
+    await expect.element(day('15th')).toBeDisabled();
+  });
+
+  it('refuses a postmark after the processed day, naming it, and lets it be fixed', async () => {
+    const AFTER_PROCESSED =
+      "The postmark date can't be after the day the request was processed, 2026-01-14.";
+    // Recorded with a postmark after its processed day.
+    const late: Request = { ...filled, date_postmarked: '2026-01-15' };
+    route = (method, _path, body) => {
+      if (method === 'PUT') return { status: 200, body: { ...late, ...(body as object) } };
+    };
+    await renderList([late]);
+    await openEdit('2026-01-15');
+
+    await page.getByRole('radio', { name: 'Tossed' }).click();
+    await saveButton().click();
+
+    await expect.element(page.getByText(AFTER_PROCESSED)).toBeInTheDocument();
+    expect(writes()).toEqual([]);
+
+    await dateButton().click();
+    await day('13th').click();
+    await expect.element(page.getByText(AFTER_PROCESSED)).not.toBeInTheDocument();
+    await saveButton().click();
+
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    expect(writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/requests/TEX-12345-1',
+        body: { date_postmarked: '2026-01-13', action: 'Tossed' },
+      },
+    ]);
+  });
+
+  it('offers days up to today for a tossed request made filled, processed again today', async () => {
+    await renderList([tossed]);
+    await openEdit('2026-01-12');
+
+    await dateButton().click();
+    await expect.element(day('15th')).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+
+    await page.getByRole('radio', { name: 'Filled' }).click();
+    await dateButton().click();
+    await expect.element(day('15th')).toBeEnabled();
+    await expect.element(day('16th')).toBeDisabled();
+    await day('15th').click();
+
+    // Tossed again, the processed day bounds it once more.
+    await page.getByRole('radio', { name: 'Tossed' }).click();
+    await saveButton().click();
+    await expect
+      .element(
+        page.getByText(
+          "The postmark date can't be after the day the request was processed, 2026-01-14."
+        )
+      )
+      .toBeInTheDocument();
+    expect(writes()).toEqual([]);
   });
 
   it('picks a day by keyboard without saving, and returns focus to Edit on Escape', async () => {
