@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { QueryWrapper } from '@/test/utils';
 import { toast } from 'sonner';
 import { RequestList, LabelPdfNotice } from './RequestList';
@@ -328,6 +328,47 @@ describe('RequestList', () => {
     await expect
       .element(page.getByRole('button', { name: 'Delete request and 1 book' }))
       .toBeDisabled();
+  });
+
+  describe('during the closing animation', () => {
+    // The tests load no stylesheet, so the dialog has no exit animation and
+    // unmounts at once. This keeps a closed dialog mounted (Radix waits for
+    // its animation to end), with the focus where it was, as the app's own
+    // fade-out does for 200 ms.
+    let style: HTMLStyleElement;
+
+    beforeEach(() => {
+      style = document.createElement('style');
+      style.textContent = `
+        @keyframes hold-closing { from { opacity: 1; } to { opacity: 1; } }
+        [data-slot='dialog-content'][data-state='closed'] { animation: hold-closing 2s; }
+      `;
+      document.head.append(style);
+    });
+
+    afterEach(() => {
+      style.remove();
+    });
+
+    it('ignores Enter on Delete after Escape', async () => {
+      vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune'), book(2, 'Emma')]));
+      vi.mocked(deleteRequest).mockResolvedValue(undefined);
+      await openDeleteDialog();
+      const confirm = page.getByRole('button', { name: 'Delete request and 2 books' });
+      await expect.element(confirm).toBeEnabled();
+      (confirm.element() as HTMLElement).focus();
+
+      await userEvent.keyboard('{Escape}');
+      // Still mounted, closing, and Delete still has the focus.
+      const closing = document.querySelector("[data-slot='dialog-content']");
+      expect(closing?.getAttribute('data-state')).toBe('closed');
+      expect(document.activeElement?.textContent).toBe('Delete request and 2 books');
+      await userEvent.keyboard('{Enter}');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect(deleteRequest).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
   });
 
   it("shows the server's reason when the delete is refused", async () => {

@@ -94,6 +94,10 @@ export function RequestList({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [requestToDelete, setRequestToDelete] = useState<string | null>(null);
   const [deleteContents, setDeleteContents] = useState<DeleteContents>({ status: 'loading' });
+  // Whether the delete dialog is open, set as soon as it opens or its
+  // dismissal starts: during the closing animation the focused Delete
+  // button is still mounted, and Enter on it must do nothing.
+  const deleteDialogShown = useRef(false);
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -158,6 +162,7 @@ export function RequestList({
   const handleDeleteClick = (request: Request) => {
     deleteRequestMutation.reset();
     setRequestToDelete(request.code);
+    deleteDialogShown.current = true;
     setDeleteDialogOpen(true);
     if (request.action === 'Tossed') {
       // No package to load (the server would refuse, 409); this also drops
@@ -172,7 +177,13 @@ export function RequestList({
   const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
   const registeredBooks = books.filter((item) => item.registered_at);
 
+  const closeDeleteDialog = () => {
+    deleteDialogShown.current = false;
+    setDeleteDialogOpen(false);
+  };
+
   const handleConfirmDelete = async () => {
+    if (!deleteDialogShown.current) return;
     if (requestToDelete === null || deleteContents.status === 'loading') return;
 
     try {
@@ -182,7 +193,7 @@ export function RequestList({
         // a change to what was shown, not as books to delete first.
         contentsRevision: deleteContents.status === 'loaded' ? deleteContents.revision : undefined,
       });
-      setDeleteDialogOpen(false);
+      closeDeleteDialog();
       setRequestToDelete(null);
       toast.success(
         books.length > 0 ? `Request and its ${booksText(books.length)} deleted` : 'Request deleted'
@@ -296,7 +307,12 @@ export function RequestList({
         </PanelBody>
       </Panel>
 
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <Dialog
+        open={deleteDialogOpen}
+        onOpenChange={(next) => {
+          if (!next) closeDeleteDialog();
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete Request</DialogTitle>
@@ -338,7 +354,7 @@ export function RequestList({
           )}
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>
+            <Button variant="outline" onClick={closeDeleteDialog}>
               Cancel
             </Button>
             <Button
