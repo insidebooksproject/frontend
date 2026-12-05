@@ -9,6 +9,7 @@ import {
   validateRequest,
   validateRequestUpdate,
 } from '@/lib/api';
+import { ApiError } from '@/lib/api/client';
 import { printLabelViaPrintServer } from '@/lib/printServer';
 import type { Inmate, Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
 
@@ -57,6 +58,14 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
       );
       void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
     },
+    // Without an answer (a network failure, an unreadable body) the edit may
+    // have been saved, and a 404 means the request was deleted elsewhere:
+    // either way the list may be wrong, so reload it to show the truth.
+    onError: (error) => {
+      if (!(error instanceof ApiError) || error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      }
+    },
   });
 }
 
@@ -77,10 +86,21 @@ export function useValidateRequest(jurisdiction: Jurisdiction, inmateId: number)
   });
 }
 
-export function useValidateRequestUpdate() {
+/**
+ * The warnings for a request's correction. A 404 (the request was deleted
+ * elsewhere) reloads the inmate, so its row goes away.
+ */
+export function useValidateRequestUpdate(jurisdiction: Jurisdiction, inmateId: number) {
+  const queryClient = useQueryClient();
+
   return useMutation({
     mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
       validateRequestUpdate(code, data),
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      }
+    },
   });
 }
 

@@ -12,6 +12,7 @@ import {
   printRequestLabel,
 } from './useRequests';
 import * as api from '@/lib/api';
+import { ApiError } from '@/lib/api/client';
 import * as printServer from '@/lib/printServer';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -130,7 +131,7 @@ function UpdateRequestTest({
 }
 
 function ValidateRequestUpdateTest({ code, data }: { code: string; data: RequestUpdate }) {
-  const mutation = useValidateRequestUpdate();
+  const mutation = useValidateRequestUpdate('Texas', 12345);
   return (
     <div>
       <button onClick={() => mutation.mutate({ code, data })}>Mutate</button>
@@ -556,6 +557,34 @@ describe('useRequests', () => {
       await expect
         .element(page.getByText('Error: Request has books recorded; delete them first.'))
         .toBeInTheDocument();
+    });
+
+    it.each([
+      ['no answer', new TypeError('NetworkError when attempting to fetch resource.'), true],
+      ['a 404', new ApiError(404, 'Request not found.', { detail: 'Request not found.' }), true],
+      ['a 409', new ApiError(409, 'Request has books.', { detail: 'Request has books.' }), false],
+      ['a 502', new ApiError(502, '<html></html>'), false],
+    ])('reloads the inmate after %s only if the list may be wrong', async (_, error, reloads) => {
+      const queryClient = testQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      vi.mocked(api.updateRequest).mockRejectedValue(error);
+
+      await render(
+        <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByText(/^Error:/)).toBeInTheDocument();
+      if (reloads) {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inmates', 'Texas', 12345] });
+      } else {
+        expect(invalidateSpy).not.toHaveBeenCalled();
+      }
     });
   });
 

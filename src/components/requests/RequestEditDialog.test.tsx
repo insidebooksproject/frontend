@@ -38,7 +38,8 @@ const tossed: Request = {
 const BOOKS_RECORDED = 'Request has books recorded; delete them first.';
 
 type Answer = { status: number; body: unknown };
-type Route = (method: string, path: string, body: unknown) => Answer | undefined;
+// An Answer is sent as JSON; a Response as it is; a throw is a network failure.
+type Route = (method: string, path: string, body: unknown) => Answer | Response | undefined;
 
 let route: Route;
 let sent: { method: string; path: string; body: unknown }[];
@@ -98,6 +99,7 @@ describe('RequestEditDialog', () => {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       sent.push({ method, path, body });
       const answer = route(method, path, body);
+      if (answer instanceof Response) return answer;
       return answer ? json(answer.status, answer.body) : json(500, { detail: 'Not mocked' });
     }) as typeof fetch;
   });
@@ -289,6 +291,112 @@ describe('RequestEditDialog', () => {
     await saveButton().click();
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
     expect(writes().map(({ path }) => path)).toEqual(['/api/requests/TEX-67890-1']);
+  });
+
+  describe('a failed save', () => {
+    const GENERIC = 'The request could not be saved. Try again.';
+    const UNCONFIRMED =
+      "The save couldn't be confirmed. Check the request in the list before trying again.";
+    let loads: number;
+
+    // The inmate page's list, from the inmate query a failed save may
+    // reload: the reload gives `reloaded`, the request gone by default.
+    async function renderInmate(requests: Request[], reloaded: Request[] = []) {
+      loads = 0;
+      function InmateRequests() {
+        const { data } = useQuery({
+          queryKey: ['inmates', 'Texas', 12345],
+          queryFn: () => {
+            loads += 1;
+            return { requests: loads === 1 ? requests : reloaded };
+          },
+        });
+        return data ? (
+          <RequestList requests={data.requests} jurisdiction="Texas" inmateId={12345} />
+        ) : null;
+      }
+      await render(
+        <QueryWrapper>
+          <InmateRequests />
+        </QueryWrapper>
+      );
+    }
+
+    async function tossFilled(answer: () => Answer | Response, reloaded: Request[] = []) {
+      route = (method) => (method === 'PUT' ? answer() : undefined);
+      await renderInmate([filled], reloaded);
+      await openEdit('2026-01-10');
+      await page.getByRole('radio', { name: 'Tossed' }).click();
+      await saveButton().click();
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.mocked(console.error).mockRestore();
+    });
+
+    it("shows a generic message for a 502's error page, not the page", async () => {
+      await tossFilled(
+        () =>
+          new Response('<html><body><h1>502 Bad Gateway</h1></body></html>', {
+            status: 502,
+            headers: { 'Content-Type': 'text/html' },
+          })
+      );
+
+      await expect.element(page.getByRole('dialog').getByText(GENERIC)).toBeInTheDocument();
+      await expect.element(page.getByText(/Bad Gateway/)).not.toBeInTheDocument();
+      expect(loads).toBe(1);
+    });
+
+    it("shows a generic message for a 422's field errors, not their JSON", async () => {
+      const detail = [{ loc: ['body', 'date_postmarked'], msg: 'Must be a date as YYYY-MM-DD.' }];
+      await tossFilled(() => ({ status: 422, body: { detail } }));
+
+      await expect.element(page.getByRole('dialog').getByText(GENERIC)).toBeInTheDocument();
+      await expect.element(page.getByText(/YYYY-MM-DD/)).not.toBeInTheDocument();
+      expect(loads).toBe(1);
+    });
+
+    it("says a save without an answer couldn't be confirmed, and reloads the list", async () => {
+      // It was saved: the reloaded list shows the request tossed.
+      const saved: Request = { ...filled, action: 'Tossed' };
+      await tossFilled(() => {
+        throw new TypeError('NetworkError when attempting to fetch resource.');
+      }, [saved]);
+
+      await expect.element(page.getByRole('dialog').getByText(UNCONFIRMED)).toBeInTheDocument();
+      await expect.poll(() => loads).toBe(2);
+      // Behind the still open dialog, so hidden from the accessibility tree.
+      const row = page.getByRole('row', { name: /2026-01-10/, includeHidden: true });
+      await expect
+        .element(row.getByRole('cell', { name: 'Tossed', includeHidden: true }))
+        .toBeInTheDocument();
+    });
+
+    it('reloads the list when the request was deleted elsewhere', async () => {
+      await tossFilled(() => ({ status: 404, body: { detail: 'Request not found.' } }));
+
+      // The reloaded list no longer has the row, so its editor goes too.
+      await expect.poll(() => loads).toBe(2);
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      await expect.element(page.getByRole('row', { name: /2026-01-10/ })).not.toBeInTheDocument();
+    });
+
+    it('reloads the list when the request is gone before the check', async () => {
+      route = (method) =>
+        method === 'POST' ? { status: 404, body: { detail: 'Request not found.' } } : undefined;
+      await renderInmate([tossed]);
+      await openEdit('2026-01-12');
+      await page.getByRole('radio', { name: 'Filled' }).click();
+      await saveButton().click();
+
+      await expect.poll(() => loads).toBe(2);
+      expect(writes().map(({ method }) => method)).toEqual(['POST']);
+    });
   });
 
   it("offers no day after today in the server's zone", async () => {

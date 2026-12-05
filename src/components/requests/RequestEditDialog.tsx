@@ -17,7 +17,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { useServerTimeZone, useUpdateRequest, useValidateRequestUpdate } from '@/hooks';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, refusalReason } from '@/lib/api/client';
 import { calendarDate, isAfterToday, todayDateInTimeZone } from '@/lib/serverDate';
 import type {
   Action,
@@ -32,12 +32,18 @@ const ACTIONS: Action[] = ['Filled', 'Tossed'];
 
 const FUTURE_POSTMARK_MESSAGE = "The postmark date can't be in the future.";
 
+const SAVE_FAILED_MESSAGE = 'The request could not be saved. Try again.';
+
+const SAVE_UNCONFIRMED_MESSAGE =
+  "The save couldn't be confirmed. Check the request in the list before trying again.";
+
 /**
- * Why a save failed: the server's own reason for a refusal (a 409 when the
+ * Why a call failed: the server's own reason for a refusal (a 409 when the
  * package has books, a 404 when the request is gone), else a generic one.
+ * A 5xx or a 422 has no reason a volunteer can act on (`refusalReason`).
  */
 function errorMessage(error: unknown): string {
-  return error instanceof ApiError ? error.message : 'The request could not be saved. Try again.';
+  return refusalReason(error) ?? SAVE_FAILED_MESSAGE;
 }
 
 interface RequestEditDialogProps {
@@ -142,7 +148,7 @@ function RequestEditForm({
   const today = todayDateInTimeZone(timeZone);
 
   const updateMutation = useUpdateRequest(jurisdiction, inmateId);
-  const validateMutation = useValidateRequestUpdate();
+  const validateMutation = useValidateRequestUpdate(jurisdiction, inmateId);
   const isPending = updateMutation.isPending || validateMutation.isPending;
 
   const update: RequestUpdate = { date_postmarked: format(date, 'yyyy-MM-dd'), action };
@@ -166,8 +172,10 @@ function RequestEditForm({
     } catch (err) {
       // Unexpected failures (5xx) are reported by the query client; a
       // refusal is the volunteer's to read, so the dialog stays open on it.
+      // Without an answer the edit may have been saved: the list reloads
+      // (useUpdateRequest) and the volunteer checks it before trying again.
       console.error('Failed to update request:', err);
-      setError(errorMessage(err));
+      setError(err instanceof ApiError ? errorMessage(err) : SAVE_UNCONFIRMED_MESSAGE);
     }
   };
 

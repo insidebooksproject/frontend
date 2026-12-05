@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { apiGet, apiPost, apiDelete, ApiError, ApiParseError, routeTemplate } from './client';
+import {
+  apiGet,
+  apiPost,
+  apiDelete,
+  ApiError,
+  ApiParseError,
+  refusalReason,
+  routeTemplate,
+} from './client';
 
 // Mock fetch globally
 const mockFetch = vi.fn();
@@ -134,6 +142,39 @@ describe('API Client', () => {
       expect(error).toBeInstanceOf(ApiParseError);
       expect((error as ApiParseError).request.operation).toBe('api.units.list');
       expect(String(error)).toMatch(/^SyntaxError: /);
+    });
+  });
+
+  describe('refusalReason', () => {
+    async function failure(status: number, text: string) {
+      mockFetch.mockResolvedValue(new Response(text, { status }));
+      return apiPost('/requests/TEX-1-1', {}, 'api.test.post').catch((e: unknown) => e);
+    }
+
+    it("is a 4xx answer's detail text", async () => {
+      const error = await failure(409, '{"detail": "Request has books recorded."}');
+      expect(refusalReason(error)).toBe('Request has books recorded.');
+      expect(refusalReason(await failure(404, '{"detail": "Request not found."}'))).toBe(
+        'Request not found.'
+      );
+    });
+
+    it('is null for a 5xx answer, even with a detail', async () => {
+      expect(refusalReason(await failure(502, '<html><h1>502 Bad Gateway</h1></html>'))).toBe(null);
+      expect(refusalReason(await failure(500, '{"detail": "Internal error"}'))).toBe(null);
+    });
+
+    it('is null for a 4xx answer without detail text', async () => {
+      const fields = '{"detail": [{"loc": ["body", "action"], "msg": "Field required"}]}';
+      expect(refusalReason(await failure(422, fields))).toBe(null);
+      expect(refusalReason(await failure(404, 'Not Found'))).toBe(null);
+      expect(refusalReason(await failure(400, 'null'))).toBe(null);
+    });
+
+    it('is null for an error that had no answer', () => {
+      expect(refusalReason(new TypeError('NetworkError when attempting to fetch resource.'))).toBe(
+        null
+      );
     });
   });
 });

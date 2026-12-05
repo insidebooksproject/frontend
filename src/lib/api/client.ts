@@ -194,6 +194,19 @@ export async function apiDelete<T>(path: string, operation: string): Promise<T> 
   return handleResponse<T>(response, apiRequestInfo('DELETE', path, operation));
 }
 
+/**
+ * The server's own reason for refusing a call, fit to show a volunteer: the
+ * `detail` text of a 4xx answer (FastAPI's HTTPException, e.g. a 409 or a
+ * 404). Null for anything else: a 5xx body may be an nginx error page or a
+ * traceback, a 422's `detail` is a list of field errors, and an error that
+ * isn't an ApiError had no answer at all.
+ */
+export function refusalReason(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status >= 500) return null;
+  const detail = (error.body as { detail?: unknown } | null | undefined)?.detail;
+  return typeof detail === 'string' ? detail : null;
+}
+
 export interface FieldValidationError {
   /** Dotted path to the offending field, relative to the request body (e.g. `address.zipcode`). */
   field: string;
