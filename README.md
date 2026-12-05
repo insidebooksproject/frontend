@@ -70,7 +70,10 @@ npm test             # Vitest, watch mode
 ```
 
 Tests run in Vitest browser mode on headless Firefox via Playwright; install
-the browser once with `npx playwright install firefox`.
+the browser once with `npx playwright install firefox`. Up to four Firefoxes
+run side by side, each running its share of the test files one at a time:
+two files at once in one Firefox could blur each other's focus (see
+`vite.config.ts`).
 
 CI (`.github/workflows/ci.yml`) runs lint, format check, build and tests on every
 push and pull request to `main`.
