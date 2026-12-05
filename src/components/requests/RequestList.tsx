@@ -25,15 +25,22 @@ import { RequestEditDialog } from './RequestEditDialog';
  * The books of the package about to be deleted: being loaded, loaded (with
  * the contents revision they were shown at), none (a tossed request has no
  * package; nor has one the server says was tossed or is gone), or failed to
- * load (the volunteer can retry). Without books
- * loaded, the delete goes without them, which the server refuses if there
- * are any.
+ * load (the volunteer can retry). Without books loaded, the delete goes
+ * without them, which the server refuses if there are any. Each outcome
+ * carries the code of the request it is for, and counts only for that
+ * request's confirmation (`contentsFor`).
  */
 type DeleteContents =
   | { status: 'loading' }
-  | { status: 'loaded'; items: PackageItem[]; revision: number }
-  | { status: 'none' }
-  | { status: 'failed' };
+  | { status: 'loaded'; code: string; items: PackageItem[]; revision: number }
+  | { status: 'none'; code: string }
+  | { status: 'failed'; code: string };
+
+/** `contents` as the confirmation for `code` may use them: another
+ * request's are still loading, as far as it is concerned. */
+function contentsFor(contents: DeleteContents, code: string | null): DeleteContents {
+  return contents.status !== 'loading' && contents.code !== code ? { status: 'loading' } : contents;
+}
 
 const DELETE_FAILED_MESSAGE = 'The request could not be deleted. Try again.';
 
@@ -119,6 +126,9 @@ export function RequestList({
   // other request's delete can be opened, and the confirmation's state is
   // kept, until the DELETE has answered.
   const [deleteInFlight, setDeleteInFlight] = useState(false);
+  // The request the confirmation is for, set as it opens: books are only
+  // ever loaded for it.
+  const deleteFor = useRef<string | null>(null);
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -160,6 +170,7 @@ export function RequestList({
   const deleteLoad = useRef(0);
 
   const loadDeleteContents = (code: string) => {
+    if (deleteFor.current !== code) return;
     const load = ++deleteLoad.current;
     setDeleteContents({ status: 'loading' });
     getPackage(code).then(
@@ -167,6 +178,7 @@ export function RequestList({
         if (deleteLoad.current !== load) return;
         setDeleteContents({
           status: 'loaded',
+          code,
           items: pkg.items,
           revision: pkg.request.contents_revision,
         });
@@ -181,7 +193,7 @@ export function RequestList({
         // plain delete then goes, or meets the 404 itself.
         const answered =
           error instanceof ApiError && (error.status === 409 || error.status === 404);
-        setDeleteContents({ status: answered ? 'none' : 'failed' });
+        setDeleteContents({ status: answered ? 'none' : 'failed', code });
       }
     );
   };
@@ -189,6 +201,7 @@ export function RequestList({
   const handleDeleteClick = (request: Request) => {
     if (deleting.current) return;
     deleteRequestMutation.reset();
+    deleteFor.current = request.code;
     setRequestToDelete(request.code);
     deleteDialogShown.current = true;
     setDeleteDialogOpen(true);
@@ -196,7 +209,7 @@ export function RequestList({
       // No package to load (the server would refuse, 409); this also drops
       // any load still in flight from an earlier opening.
       deleteLoad.current++;
-      setDeleteContents({ status: 'none' });
+      setDeleteContents({ status: 'none', code: request.code });
     } else {
       loadDeleteContents(request.code);
     }
@@ -213,13 +226,15 @@ export function RequestList({
   useEffect(() => {
     if (requestToDelete === null || deleteRowShown || deleteInFlight) return;
     deleteLoad.current++;
+    deleteFor.current = null;
     deleteDialogShown.current = false;
     setDeleteDialogOpen(false);
     setRequestToDelete(null);
     setDeleteContents({ status: 'loading' });
     resetDeleteMutation();
   }, [requestToDelete, deleteRowShown, deleteInFlight, resetDeleteMutation]);
-  const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
+  const contents = contentsFor(deleteContents, requestToDelete);
+  const books = contents.status === 'loaded' ? contents.items : [];
   const registeredBooks = books.filter((item) => item.registered_at);
 
   const closeDeleteDialog = () => {
@@ -230,7 +245,7 @@ export function RequestList({
 
   const handleConfirmDelete = async () => {
     if (!deleteDialogShown.current || !deleteRowShown || deleting.current) return;
-    if (requestToDelete === null || deleteContents.status === 'loading') return;
+    if (requestToDelete === null || contents.status === 'loading') return;
 
     deleting.current = true;
     setDeleteInFlight(true);
@@ -239,7 +254,7 @@ export function RequestList({
         code: requestToDelete,
         // Sent even with no books shown, so one added since is refused as
         // a change to what was shown, not as books to delete first.
-        contentsRevision: deleteContents.status === 'loaded' ? deleteContents.revision : undefined,
+        contentsRevision: contents.status === 'loaded' ? contents.revision : undefined,
       });
       deleting.current = false;
       setDeleteInFlight(false);
@@ -376,7 +391,7 @@ export function RequestList({
           <DialogHeader>
             <DialogTitle>Delete Request</DialogTitle>
             <DialogDescription>
-              {deleteContents.status === 'loading'
+              {contents.status === 'loading'
                 ? "Checking the package's books..."
                 : books.length > 0
                   ? `This request's package has ${booksText(books.length)} recorded. Deleting the request also deletes ${books.length === 1 ? 'that book' : 'these books'}. This can't be undone.`
@@ -384,7 +399,7 @@ export function RequestList({
             </DialogDescription>
           </DialogHeader>
 
-          {deleteContents.status === 'failed' && (
+          {contents.status === 'failed' && (
             <Alert>
               <AlertDescription className="flex items-center justify-between gap-2">
                 <span>
@@ -440,7 +455,7 @@ export function RequestList({
               variant="destructive"
               onClick={handleConfirmDelete}
               disabled={
-                deleteInFlight || deleteContents.status === 'loading' || registeredBooks.length > 0
+                deleteInFlight || contents.status === 'loading' || registeredBooks.length > 0
               }
             >
               {deleteInFlight

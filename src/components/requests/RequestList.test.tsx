@@ -419,6 +419,41 @@ describe('RequestList', () => {
     });
   });
 
+  it("shows B's confirmation none of A's books when A's load answers after B opened", async () => {
+    const [A, , B] = mockRequests;
+    let answerA: (pkg: Package) => void = () => {};
+    let answerB: (pkg: Package) => void = () => {};
+    vi.mocked(getPackage).mockImplementation(
+      (code) =>
+        new Promise<Package>((resolve) => {
+          if (code === A.code) answerA = resolve;
+          else answerB = resolve;
+        })
+    );
+    vi.mocked(deleteRequest).mockResolvedValue(undefined);
+    await render(
+      <QueryWrapper>
+        <RequestList requests={[A, B]} jurisdiction="Texas" inmateId={12345} />
+      </QueryWrapper>
+    );
+    const deletes = await page.getByRole('button', { name: 'Delete request' }).all();
+    await deletes[0].click(); // A, postmarked later, is first
+    await page.getByRole('button', { name: /cancel/i }).click();
+    await deletes[1].click();
+
+    answerA(packageWith([book(1, 'Dune')], 1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(page.getByText("Checking the package's books...")).toBeInTheDocument();
+    expect(await page.getByText(/Dune/).query()).toBeNull();
+
+    answerB(packageWith([book(3, 'Moby Dick')], 2));
+    await expect.element(page.getByText('“Moby Dick” by Some Author')).toBeInTheDocument();
+    expect(await page.getByText(/Dune/).query()).toBeNull();
+    await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+    await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(1);
+    expect(deleteRequest).toHaveBeenCalledWith(B.code, 2);
+  });
+
   describe('while the delete is in flight', () => {
     const dismissals: [string, () => Promise<unknown>][] = [
       ['Escape', () => userEvent.keyboard('{Escape}')],
