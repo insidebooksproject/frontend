@@ -39,11 +39,25 @@ const BOOKS_RECORDED = 'Request has books recorded; delete them first.';
 
 type Answer = { status: number; body: unknown };
 // An Answer is sent as JSON; a Response as it is; a throw is a network failure.
-type Route = (method: string, path: string, body: unknown) => Answer | Response | undefined;
+// A promise of either is an answer that comes when the test resolves it.
+type Route = (
+  method: string,
+  path: string,
+  body: unknown
+) => Answer | Response | Promise<Answer | Response> | undefined;
 
 let route: Route;
 let sent: { method: string; path: string; body: unknown }[];
 const realFetch = window.fetch;
+
+/** An answer the test gives later, with `resolve`. */
+function later() {
+  let resolve: (answer: Answer) => void = () => {};
+  const promise = new Promise<Answer>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -98,7 +112,7 @@ describe('RequestEditDialog', () => {
       const path = String(input);
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       sent.push({ method, path, body });
-      const answer = route(method, path, body);
+      const answer = await route(method, path, body);
       if (answer instanceof Response) return answer;
       return answer ? json(answer.status, answer.body) : json(500, { detail: 'Not mocked' });
     }) as typeof fetch;
@@ -251,6 +265,56 @@ describe('RequestEditDialog', () => {
       { method: 'POST', path: '/api/requests/TEX-12345-2/validate', body },
       { method: 'PUT', path: '/api/requests/TEX-12345-2', body },
     ]);
+  });
+
+  it('locks the date and action while checking, and saves what was checked', async () => {
+    const check = later();
+    route = (method, _path, body) => {
+      if (method === 'POST') return check.promise;
+      if (method === 'PUT') return { status: 200, body: { ...filled, ...(body as object) } };
+    };
+    await renderList([filled]);
+    await openEdit('2026-01-10');
+    await dateButton().click();
+    await day('8th').click();
+    await saveButton().click();
+
+    const checking = page.getByRole('button', { name: 'Checking...' });
+    await expect.element(checking).toHaveFocus();
+    await expect.element(dateButton()).toBeDisabled();
+    await expect.element(page.getByRole('radio', { name: 'Tossed' })).toBeDisabled();
+    // A second press while checking is ignored.
+    await userEvent.keyboard('{Enter}');
+
+    check.resolve({ status: 200, body: {} });
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    const body = { date_postmarked: '2026-01-08', action: 'Filled' };
+    expect(writes()).toEqual([
+      { method: 'POST', path: '/api/requests/TEX-12345-1/validate', body },
+      { method: 'PUT', path: '/api/requests/TEX-12345-1', body },
+    ]);
+  });
+
+  it("can't go back from the warnings once the save is sent", async () => {
+    const put = later();
+    route = (method) => {
+      if (method === 'POST') return { status: 200, body: { postmarkdate: 'Too soon' } };
+      if (method === 'PUT') return put.promise;
+    };
+    await renderList([tossed]);
+    await openEdit('2026-01-12');
+    await page.getByRole('radio', { name: 'Filled' }).click();
+    await saveButton().click();
+    await page.getByRole('button', { name: 'Save anyway' }).click();
+
+    await expect.element(page.getByRole('button', { name: 'Saving...' })).toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Go back' })).toBeDisabled();
+    // A second press while saving is ignored.
+    await page.getByRole('button', { name: 'Saving...' }).click();
+
+    put.resolve({ status: 200, body: { ...tossed, action: 'Filled' } });
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    expect(writes().map(({ method }) => method)).toEqual(['POST', 'PUT']);
   });
 
   it("shows the server's reason for a refusal and stays open", async () => {

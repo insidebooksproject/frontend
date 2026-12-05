@@ -153,7 +153,18 @@ function RequestEditForm({
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [dateError, setDateError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [warnings, setWarnings] = useState<RequestValidationWarnings | null>(null);
+  // The warnings found for a submission, with the payload they are for:
+  // "Save anyway" saves exactly that payload.
+  const [warned, setWarned] = useState<{
+    warnings: RequestValidationWarnings;
+    payload: RequestUpdate;
+  } | null>(null);
+  // A submission in flight: its warnings being checked, or its PUT sent. The
+  // date and action are locked meanwhile, so the form shows what is saved.
+  const [phase, setPhase] = useState<'idle' | 'checking' | 'saving'>('idle');
+  // The same, set before any await: the guard against a second press, which
+  // the state would only show at the next render.
+  const submitting = useRef(false);
   // Back from the warnings, focus returns to Save, where the volunteer was.
   const [backFromWarnings, setBackFromWarnings] = useState(false);
 
@@ -169,7 +180,6 @@ function RequestEditForm({
 
   const updateMutation = useUpdateRequest(jurisdiction, inmateId);
   const validateMutation = useValidateRequestUpdate(jurisdiction, inmateId);
-  const isPending = updateMutation.isPending || validateMutation.isPending;
 
   const update: RequestUpdate = {
     date_postmarked: picked ? format(picked, 'yyyy-MM-dd') : original.date_postmarked,
@@ -183,12 +193,12 @@ function RequestEditForm({
   // saved (the server's zone arrived after it was picked, the action changed
   // after it, or the request was recorded with one before these checks
   // existed), so every save checks. A future date has its own message.
-  const refuseLatePostmark = () => {
+  const refuseLatePostmark = (payload: RequestUpdate) => {
     const todayText = todayInTimeZone(timeZone);
-    const { date_postmarked: postmark } = update;
+    const { date_postmarked: postmark } = payload;
     if (postmark > todayText) {
       setDateError(FUTURE_POSTMARK_MESSAGE);
-    } else if (postmark > lastPostmarkDay(original, update.action, todayText)) {
+    } else if (postmark > lastPostmarkDay(original, payload.action, todayText)) {
       setDateError(afterProcessedMessage(original.date_processed));
     } else {
       return false;
@@ -196,9 +206,10 @@ function RequestEditForm({
     return true;
   };
 
-  const save = async () => {
+  const save = async (payload: RequestUpdate) => {
+    setPhase('saving');
     try {
-      const saved = await updateMutation.mutateAsync({ code: original.code, data: update });
+      const saved = await updateMutation.mutateAsync({ code: original.code, data: payload });
       toast.success('Request updated');
       onSaved(original, saved);
     } catch (err) {
@@ -211,48 +222,63 @@ function RequestEditForm({
     }
   };
 
+  const finish = () => {
+    submitting.current = false;
+    setPhase('idle');
+  };
+
   // Save is disabled only when nothing changed: disabling it while a save is
   // in flight would drop its keyboard focus, so a second press is ignored here.
+  // The payload is fixed now: the check, its warnings and the save all use it.
   const handleSave = async () => {
-    if (!changed || isPending) return;
-    if (refuseLatePostmark()) return;
+    if (!changed || submitting.current) return;
+    const payload = update;
+    if (refuseLatePostmark(payload)) return;
+    submitting.current = true;
     setError(null);
 
-    // As in the create form, only a Filled request is checked for warnings.
-    if (update.action === 'Tossed') {
-      await save();
-      return;
-    }
-
-    let found: RequestValidationWarnings;
     try {
-      found = await validateMutation.mutateAsync({ code: original.code, data: update });
-    } catch (err) {
-      console.error('Failed to validate request:', err);
-      setError(errorMessage(err));
-      return;
-    }
-
-    if (found.entry_age || found.release || found.postmarkdate) {
-      setWarnings(found);
-    } else {
-      await save();
+      // As in the create form, only a Filled request is checked for warnings.
+      if (payload.action === 'Filled') {
+        setPhase('checking');
+        let found: RequestValidationWarnings;
+        try {
+          found = await validateMutation.mutateAsync({ code: original.code, data: payload });
+        } catch (err) {
+          console.error('Failed to validate request:', err);
+          setError(errorMessage(err));
+          return;
+        }
+        if (found.entry_age || found.release || found.postmarkdate) {
+          setWarned({ warnings: found, payload });
+          return;
+        }
+      }
+      await save(payload);
+    } finally {
+      finish();
     }
   };
 
   const handleSaveAnyway = async () => {
-    if (isPending) return;
-    if (refuseLatePostmark()) {
-      setWarnings(null);
+    if (!warned || submitting.current) return;
+    const { payload } = warned;
+    if (refuseLatePostmark(payload)) {
+      setWarned(null);
       return;
     }
+    submitting.current = true;
     setError(null);
-    await save();
+    try {
+      await save(payload);
+    } finally {
+      finish();
+    }
   };
 
   const handleGoBack = () => {
     setError(null);
-    setWarnings(null);
+    setWarned(null);
     setBackFromWarnings(true);
   };
 
@@ -262,7 +288,7 @@ function RequestEditForm({
     </Alert>
   );
 
-  if (warnings) {
+  if (warned) {
     return (
       <>
         <DialogHeader>
@@ -272,17 +298,17 @@ function RequestEditForm({
           </DialogDescription>
         </DialogHeader>
 
-        <RequestWarningList warnings={warnings} />
+        <RequestWarningList warnings={warned.warnings} />
         {errorAlert}
 
         <DialogFooter>
           <Button type="button" variant="secondary" onClick={handleSaveAnyway}>
-            {updateMutation.isPending ? 'Saving...' : 'Save anyway'}
+            {phase === 'saving' ? 'Saving...' : 'Save anyway'}
           </Button>
           {/* Going back is the safer default, as "Change to Toss" is in the
               create form: it has both the focus and the primary styling, so
-              Enter and the look agree. */}
-          <Button type="button" onClick={handleGoBack} autoFocus>
+              Enter and the look agree. Not once the save is sent. */}
+          <Button type="button" onClick={handleGoBack} disabled={phase === 'saving'} autoFocus>
             Go back
           </Button>
         </DialogFooter>
@@ -315,6 +341,7 @@ function RequestEditForm({
               size="sm"
               className="w-full justify-start text-left font-normal"
               aria-labelledby={`${dateLabelId} ${dateButtonId}`}
+              disabled={phase !== 'idle'}
             >
               <CalendarIcon className="mr-1 h-4 w-4" />
               {update.date_postmarked}
@@ -346,7 +373,7 @@ function RequestEditForm({
         )}
       </div>
 
-      <fieldset>
+      <fieldset disabled={phase !== 'idle'}>
         <legend className="mb-2 text-sm font-semibold">Action</legend>
         <div className="flex gap-6">
           {ACTIONS.map((option) => (
@@ -373,11 +400,7 @@ function RequestEditForm({
           Cancel
         </Button>
         <Button type="button" onClick={handleSave} disabled={!changed} autoFocus={backFromWarnings}>
-          {updateMutation.isPending
-            ? 'Saving...'
-            : validateMutation.isPending
-              ? 'Checking...'
-              : 'Save'}
+          {phase === 'saving' ? 'Saving...' : phase === 'checking' ? 'Checking...' : 'Save'}
         </Button>
       </DialogFooter>
     </>
