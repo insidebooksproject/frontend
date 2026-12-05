@@ -95,6 +95,13 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
     },
+    // The delete may have been done (`writeMayHaveLanded`): reload the list
+    // to show the truth.
+    onError: (error) => {
+      if (writeMayHaveLanded(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      }
+    },
   });
 }
 

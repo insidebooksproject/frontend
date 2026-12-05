@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
 import { page, userEvent } from 'vitest/browser';
+import { useQuery } from '@tanstack/react-query';
 import { QueryWrapper } from '@/test/utils';
 import { toast } from 'sonner';
 import { RequestList, LabelPdfNotice } from './RequestList';
@@ -448,29 +449,85 @@ describe('RequestList', () => {
     await expect.poll(() => vi.mocked(getPackage).mock.calls.length).toBe(2);
   });
 
-  it.each([
-    ['a 502 from the proxy', new ApiError(502, '<html>Bad Gateway</html>')],
-    [
-      "a 422's field errors",
-      new ApiError(422, '[{"loc":["query"]}]', { detail: [{ loc: ['query'] }] }),
-    ],
-    ['no answer', new TypeError('NetworkError when attempting to fetch resource.')],
-  ])('shows a generic message, not the text of %s', async (_, error) => {
-    vi.mocked(deleteRequest).mockRejectedValue(error);
-    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      await openDeleteDialog();
+  describe('when the delete fails without a refusal', () => {
+    const UNCONFIRMED =
+      "The delete couldn't be confirmed. Check the request in the list before trying again.";
+    let loads: number;
+
+    // The inmate page's list, from the inmate query a failed delete may
+    // reload: the reload gives `reloaded`.
+    async function renderInmate(reloaded: Request[]) {
+      loads = 0;
+      function InmateRequests() {
+        const { data } = useQuery({
+          queryKey: ['inmates', 'Texas', 12345],
+          queryFn: () => {
+            loads += 1;
+            return { requests: loads === 1 ? [mockRequests[0]] : reloaded };
+          },
+        });
+        return data ? (
+          <RequestList requests={data.requests} jurisdiction="Texas" inmateId={12345} />
+        ) : null;
+      }
+      await render(
+        <QueryWrapper>
+          <InmateRequests />
+        </QueryWrapper>
+      );
+      await page.getByRole('button', { name: /delete request/i }).click();
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.mocked(console.error).mockRestore();
+    });
+
+    it.each([
+      ['a 502 from the proxy', new ApiError(502, '<html>Bad Gateway</html>')],
+      ['no answer', new TypeError('NetworkError when attempting to fetch resource.')],
+    ])("says a delete answered by %s couldn't be confirmed, and reloads", async (_, error) => {
+      vi.mocked(deleteRequest).mockRejectedValue(error);
+      // Not deleted after all: the reloaded list still has it.
+      await renderInmate([mockRequests[0]]);
+
+      await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+      await expect.element(page.getByText(UNCONFIRMED)).toBeInTheDocument();
+      expect(await page.getByText(/Bad Gateway|NetworkError/).query()).toBeNull();
+      await expect.poll(() => loads).toBe(2);
+      await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+    });
+
+    it('closes when the reloaded list shows the request deleted after all', async () => {
+      vi.mocked(deleteRequest).mockRejectedValue(new ApiError(502, '<html>Bad Gateway</html>'));
+      await renderInmate([]);
+
+      await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+      await expect.poll(() => loads).toBe(2);
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      await expect.element(page.getByText(/no requests yet/i)).toBeInTheDocument();
+    });
+
+    it("shows a generic message, not a 422's field errors, and doesn't reload", async () => {
+      vi.mocked(deleteRequest).mockRejectedValue(
+        new ApiError(422, '[{"loc":["query"]}]', { detail: [{ loc: ['query'] }] })
+      );
+      await renderInmate([]);
 
       await page.getByRole('button', { name: 'Delete', exact: true }).click();
 
       await expect
         .element(page.getByText('The request could not be deleted. Try again.'))
         .toBeInTheDocument();
-      expect(await page.getByText(/Bad Gateway|loc|NetworkError/).query()).toBeNull();
+      expect(await page.getByText(/loc/).query()).toBeNull();
+      expect(loads).toBe(1);
       expect(getPackage).toHaveBeenCalledTimes(1);
-    } finally {
-      consoleSpy.mockRestore();
-    }
+    });
   });
 
   it('shows only the latest load when the dialog is reopened', async () => {

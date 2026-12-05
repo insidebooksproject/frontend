@@ -12,7 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useDeleteRequest, printRequestLabel } from '@/hooks';
+import { useDeleteRequest, printRequestLabel, writeMayHaveLanded } from '@/hooks';
 import { ApiError, refusalReason } from '@/lib/api/client';
 import { getPackage } from '@/lib/api/packages';
 import type { Request, Jurisdiction, PackageItem } from '@/types';
@@ -33,13 +33,18 @@ type DeleteContents =
 
 const DELETE_FAILED_MESSAGE = 'The request could not be deleted. Try again.';
 
+const DELETE_UNCONFIRMED_MESSAGE =
+  "The delete couldn't be confirmed. Check the request in the list before trying again.";
+
 /**
- * Why the delete failed: the server's own reason for a refusal (a 409 when
- * the books changed or one is registered, a 404 when the request is gone),
- * else a generic one. A 5xx or a 422 has no reason a volunteer can act on
- * (`refusalReason`).
+ * Why the delete failed. Without an answer, or with a 5xx, it may have been
+ * done (`writeMayHaveLanded`; the list reloads), so it is unconfirmed.
+ * Otherwise it is the server's own reason for a refusal (a 409 when the
+ * books changed or one is registered), else a generic one: a 422 has no
+ * reason a volunteer can act on (`refusalReason`).
  */
 function deleteErrorMessage(error: unknown): string {
+  if (writeMayHaveLanded(error)) return DELETE_UNCONFIRMED_MESSAGE;
   return refusalReason(error) ?? DELETE_FAILED_MESSAGE;
 }
 
@@ -178,6 +183,9 @@ export function RequestList({
     }
   };
 
+  // The list may reload without the request (deleted after all, by an
+  // unconfirmed delete or at another station): the dialog goes with its row.
+  const deleteRowShown = requests.some((request) => request.code === requestToDelete);
   const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
   const registeredBooks = books.filter((item) => item.registered_at);
 
@@ -188,7 +196,7 @@ export function RequestList({
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteDialogShown.current || deleting.current) return;
+    if (!deleteDialogShown.current || !deleteRowShown || deleting.current) return;
     if (requestToDelete === null || deleteContents.status === 'loading') return;
 
     deleting.current = true;
@@ -316,7 +324,7 @@ export function RequestList({
       </Panel>
 
       <Dialog
-        open={deleteDialogOpen}
+        open={deleteDialogOpen && deleteRowShown}
         onOpenChange={(next) => {
           if (!next) closeDeleteDialog();
         }}
