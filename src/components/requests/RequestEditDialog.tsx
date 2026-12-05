@@ -17,7 +17,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import {
-  editMayHaveSaved,
+  writeMayHaveLanded,
   useServerTimeZone,
   useUpdateRequest,
   useValidateRequestUpdate,
@@ -31,6 +31,7 @@ import type {
   RequestUpdate,
   RequestValidationWarnings,
 } from '@/types';
+import { REQUEST_DELETED_MESSAGE } from './messages';
 import { RequestWarningList } from './RequestWarningList';
 
 const ACTIONS: Action[] = ['Filled', 'Tossed'];
@@ -58,15 +59,13 @@ const SAVE_FAILED_MESSAGE = 'The request could not be saved. Try again.';
 const SAVE_UNCONFIRMED_MESSAGE =
   "The save couldn't be confirmed. Check the request in the list before trying again.";
 
-const DELETED_MESSAGE = 'This request was deleted, probably at another station.';
-
 /**
  * Say so in a toast when the request is gone (404): the list reloads without
  * its row (useUpdateRequest, useValidateRequestUpdate), taking this dialog
  * and its message with it.
  */
 function announceIfDeleted(error: unknown) {
-  if (error instanceof ApiError && error.status === 404) toast.error(DELETED_MESSAGE);
+  if (error instanceof ApiError && error.status === 404) toast.error(REQUEST_DELETED_MESSAGE);
 }
 
 /**
@@ -281,7 +280,7 @@ function RequestEditForm({
       // trying again.
       console.error('Failed to update request:', err);
       announceIfDeleted(err);
-      setError(editMayHaveSaved(err) ? SAVE_UNCONFIRMED_MESSAGE : errorMessage(err));
+      setError(writeMayHaveLanded(err) ? SAVE_UNCONFIRMED_MESSAGE : errorMessage(err));
     }
   };
 

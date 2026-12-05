@@ -12,11 +12,60 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useDeleteRequest, printRequestLabel } from '@/hooks';
-import type { Request, Jurisdiction } from '@/types';
+import { useDeleteRequest, printRequestLabel, writeMayHaveLanded } from '@/hooks';
+import { ApiError, refusalReason } from '@/lib/api/client';
+import { getPackage } from '@/lib/api/packages';
+import type { Request, Jurisdiction, PackageItem } from '@/types';
 import { LABEL_DOWNLOAD_OPERATION } from '@/lib/api/requests';
 import { reportUnexpectedError } from '@/lib/errorReporting';
+import { REQUEST_DELETED_MESSAGE } from './messages';
 import { RequestEditDialog } from './RequestEditDialog';
+
+/**
+ * The books of the package about to be deleted: being loaded, loaded (with
+ * the contents revision they were shown at), none (a tossed request has no
+ * package; nor has one the server says was tossed or is gone), or failed to
+ * load (the volunteer can retry). Without books loaded, the delete goes
+ * without them, which the server refuses if there are any. Each outcome
+ * carries the code of the request it is for, and counts only for that
+ * request's confirmation (`contentsFor`).
+ */
+type DeleteContents =
+  | { status: 'loading' }
+  | { status: 'loaded'; code: string; items: PackageItem[]; revision: number }
+  | { status: 'none'; code: string }
+  | { status: 'failed'; code: string };
+
+/** `contents` as the confirmation for `code` may use them: another
+ * request's are still loading, as far as it is concerned. */
+function contentsFor(contents: DeleteContents, code: string | null): DeleteContents {
+  return contents.status !== 'loading' && contents.code !== code ? { status: 'loading' } : contents;
+}
+
+const DELETE_FAILED_MESSAGE = 'The request could not be deleted. Try again.';
+
+const DELETE_UNCONFIRMED_MESSAGE =
+  "The delete couldn't be confirmed. Check the request in the list before trying again.";
+
+/**
+ * Why the delete failed. Without an answer, or with a 5xx, it may have been
+ * done (`writeMayHaveLanded`; the list reloads), so it is unconfirmed.
+ * Otherwise it is the server's own reason for a refusal (a 409 when the
+ * books changed or one is registered), else a generic one: a 422 has no
+ * reason a volunteer can act on (`refusalReason`).
+ */
+function deleteErrorMessage(error: unknown): string {
+  if (writeMayHaveLanded(error)) return DELETE_UNCONFIRMED_MESSAGE;
+  return refusalReason(error) ?? DELETE_FAILED_MESSAGE;
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
+function booksText(count: number): string {
+  return count === 1 ? '1 book' : `${count} books`;
+}
 
 /** Toast body offering the label PDF when the print server can't print it. */
 export function LabelPdfNotice({
@@ -64,6 +113,25 @@ export function RequestList({
 }: RequestListProps) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [requestToDelete, setRequestToDelete] = useState<string | null>(null);
+  const [deleteContents, setDeleteContents] = useState<DeleteContents>({ status: 'loading' });
+  // Whether the delete dialog is open, set as soon as it opens or its
+  // dismissal starts: during the closing animation the focused Delete
+  // button is still mounted, and Enter on it must do nothing.
+  const deleteDialogShown = useRef(false);
+  // Set while the DELETE is in flight: until it has answered, the dialog
+  // can't be dismissed (Escape, outside click, Cancel, the X) nor submitted
+  // again. A ref, so a press right after the first sees it before a render.
+  const deleting = useRef(false);
+  // The same as state, for rendering and for the cleanup effect below: no
+  // other request's delete can be opened, and the confirmation's state is
+  // kept, until the DELETE has answered.
+  const [deleteInFlight, setDeleteInFlight] = useState(false);
+  // The request the confirmation is for, set as it opens: books are only
+  // ever loaded for it.
+  const deleteFor = useRef<string | null>(null);
+  // Counts the confirmation's openings; it moves on when the confirmation is
+  // cleared or the list goes away, so a DELETE's late answer can tell.
+  const deleteOpening = useRef(0);
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -100,24 +168,138 @@ export function RequestList({
     }
   }, [focusRequestIndex, requests, onRequestFocused]);
 
-  const handleDeleteClick = (code: string) => {
-    setRequestToDelete(code);
+  // Each load gets a number; only the latest one's result is shown, so a late
+  // load (another request's, or an earlier opening's) can't replace it.
+  const deleteLoad = useRef(0);
+
+  const loadDeleteContents = (code: string) => {
+    if (deleteFor.current !== code) return;
+    const load = ++deleteLoad.current;
+    setDeleteContents({ status: 'loading' });
+    getPackage(code).then(
+      (pkg) => {
+        if (deleteLoad.current !== load) return;
+        setDeleteContents({
+          status: 'loaded',
+          code,
+          items: pkg.items,
+          revision: pkg.request.contents_revision,
+        });
+      },
+      (error) => {
+        // Only a 5xx or an unreadable answer is reported: a 404 (deleted
+        // elsewhere) or 409 (tossed since) is the delete's to explain.
+        reportUnexpectedError('RequestList.deleteBooks', error);
+        if (deleteLoad.current !== load) return;
+        // A 409 (tossed at another station: no package) or a 404 (gone) is
+        // an answer, which a retry would only repeat: no books to show. The
+        // plain delete then goes, or meets the 404 itself.
+        const answered =
+          error instanceof ApiError && (error.status === 409 || error.status === 404);
+        setDeleteContents({ status: answered ? 'none' : 'failed', code });
+      }
+    );
+  };
+
+  const handleDeleteClick = (request: Request) => {
+    if (deleting.current) return;
+    deleteRequestMutation.reset();
+    deleteOpening.current++;
+    deleteFor.current = request.code;
+    setRequestToDelete(request.code);
+    deleteDialogShown.current = true;
     setDeleteDialogOpen(true);
+    if (request.action === 'Tossed') {
+      // No package to load (the server would refuse, 409); this also drops
+      // any load still in flight from an earlier opening.
+      deleteLoad.current++;
+      setDeleteContents({ status: 'none', code: request.code });
+    } else {
+      loadDeleteContents(request.code);
+    }
+  };
+
+  // The list may reload without the request (deleted after all, by an
+  // unconfirmed delete or at another station): the dialog goes with its row.
+  const deleteRowShown = requests.some((request) => request.code === requestToDelete);
+  const { reset: resetDeleteMutation } = deleteRequestMutation;
+
+  // And its state goes too, with any books load still to come: a later
+  // (stale) list showing the request again must not reopen the dialog. Not
+  // while its DELETE is in flight: the answer still belongs to it.
+  useEffect(() => {
+    if (requestToDelete === null || deleteRowShown || deleteInFlight) return;
+    deleteLoad.current++;
+    deleteOpening.current++;
+    deleteFor.current = null;
+    deleteDialogShown.current = false;
+    setDeleteDialogOpen(false);
+    setRequestToDelete(null);
+    setDeleteContents({ status: 'loading' });
+    resetDeleteMutation();
+  }, [requestToDelete, deleteRowShown, deleteInFlight, resetDeleteMutation]);
+
+  // The list going away (another inmate) ends the confirmation too.
+  useEffect(
+    () => () => {
+      deleteOpening.current++;
+      deleteFor.current = null;
+    },
+    []
+  );
+  const contents = contentsFor(deleteContents, requestToDelete);
+  const books = contents.status === 'loaded' ? contents.items : [];
+  const registeredBooks = books.filter((item) => item.registered_at);
+
+  const closeDeleteDialog = () => {
+    if (deleting.current) return;
+    deleteDialogShown.current = false;
+    setDeleteDialogOpen(false);
   };
 
   const handleConfirmDelete = async () => {
-    if (requestToDelete === null) return;
+    if (!deleteDialogShown.current || !deleteRowShown || deleting.current) return;
+    if (requestToDelete === null || contents.status === 'loading') return;
 
+    // The opening that sends it: its answer acts on the dialog only while
+    // the dialog is still that opening's (not once the list is gone).
+    const opening = deleteOpening.current;
+    const code = requestToDelete;
+    const deletedText =
+      books.length > 0 ? `Request and its ${booksText(books.length)} deleted` : 'Request deleted';
+    deleting.current = true;
+    setDeleteInFlight(true);
     try {
-      await deleteRequestMutation.mutateAsync(requestToDelete);
-      setDeleteDialogOpen(false);
-      setRequestToDelete(null);
-      toast.success('Request deleted');
+      await deleteRequestMutation.mutateAsync({
+        code,
+        // Sent even with no books shown, so one added since is refused as
+        // a change to what was shown, not as books to delete first.
+        contentsRevision: contents.status === 'loaded' ? contents.revision : undefined,
+      });
     } catch (error) {
+      deleting.current = false;
+      setDeleteInFlight(false);
       console.error('Failed to delete request:', error);
-      toast.error('Failed to delete request. Please try again.');
-      // Keep dialog open on error so user can see the error message
+      if (isNotFound(error)) {
+        // Deleted elsewhere first: nothing left to confirm. The list reloads
+        // without it (useDeleteRequest).
+        toast.error(REQUEST_DELETED_MESSAGE);
+        if (deleteOpening.current === opening) closeDeleteDialog();
+      } else if (deleteOpening.current !== opening) {
+        // No dialog left to say it in.
+        toast.error(deleteErrorMessage(error));
+      } else if (error instanceof ApiError && error.status === 409) {
+        // The dialog stays open with the reason; show the current books again.
+        loadDeleteContents(code);
+      }
+      return;
     }
+    deleting.current = false;
+    setDeleteInFlight(false);
+    toast.success(deletedText);
+    if (deleteOpening.current !== opening) return;
+    closeDeleteDialog();
+    setRequestToDelete(null);
   };
 
   const handlePrint = async (code: string) => {
@@ -203,8 +385,8 @@ export function RequestList({
                         size="sm"
                         variant="outline"
                         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                        onClick={() => handleDeleteClick(request.code)}
-                        disabled={deleteRequestMutation.isPending}
+                        onClick={() => handleDeleteClick(request)}
+                        disabled={deleteInFlight}
                         aria-label="Delete request"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -222,31 +404,88 @@ export function RequestList({
         </PanelBody>
       </Panel>
 
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <Dialog
+        open={deleteDialogOpen && (deleteRowShown || deleteInFlight)}
+        onOpenChange={(next) => {
+          if (!next) closeDeleteDialog();
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete Request</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete this request? This action cannot be undone.
+              {contents.status === 'loading'
+                ? "Checking the package's books..."
+                : books.length > 0
+                  ? `This request's package has ${booksText(books.length)} recorded. Deleting the request also deletes ${books.length === 1 ? 'that book' : 'these books'}. This can't be undone.`
+                  : 'Are you sure you want to delete this request? This action cannot be undone.'}
             </DialogDescription>
           </DialogHeader>
 
-          {deleteRequestMutation.isError && (
+          {contents.status === 'failed' && (
+            <Alert>
+              <AlertDescription className="flex items-center justify-between gap-2">
+                <span>
+                  The package's books couldn't be loaded. Retry to see them: without them, Delete
+                  works only if the request has no books.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => requestToDelete !== null && loadDeleteContents(requestToDelete)}
+                  disabled={deleteInFlight}
+                >
+                  Retry
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {books.length > 0 && (
+            <ul className="max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-sm">
+              {books.map((item) => (
+                <li key={item.id}>
+                  “{item.title}” by {item.author}
+                  {item.registered_at && (
+                    <span className="text-muted-foreground"> (registered on the portal)</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {registeredBooks.length > 0 && (
             <Alert variant="destructive">
-              <AlertDescription>Failed to delete request. Please try again.</AlertDescription>
+              <AlertDescription>
+                This request can't be deleted: {booksText(registeredBooks.length)}{' '}
+                {registeredBooks.length === 1 ? 'is' : 'are'} already registered on the TDCJ portal.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {/* A 404 closes the dialog and says so in a toast (handleConfirmDelete). */}
+          {deleteRequestMutation.isError && !isNotFound(deleteRequestMutation.error) && (
+            <Alert variant="destructive">
+              <AlertDescription>{deleteErrorMessage(deleteRequestMutation.error)}</AlertDescription>
             </Alert>
           )}
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>
+            <Button variant="outline" onClick={closeDeleteDialog} disabled={deleteInFlight}>
               Cancel
             </Button>
             <Button
               variant="destructive"
               onClick={handleConfirmDelete}
-              disabled={deleteRequestMutation.isPending}
+              disabled={
+                deleteInFlight || contents.status === 'loading' || registeredBooks.length > 0
+              }
             >
-              {deleteRequestMutation.isPending ? 'Deleting...' : 'Delete'}
+              {deleteInFlight
+                ? 'Deleting...'
+                : books.length > 0
+                  ? `Delete request and ${booksText(books.length)}`
+                  : 'Delete'}
             </Button>
           </DialogFooter>
         </DialogContent>

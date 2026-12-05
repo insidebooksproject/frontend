@@ -148,6 +148,25 @@ async function handleResponse<T>(response: Response, request: ApiRequestInfo): P
 }
 
 /**
+ * How long a write whose dialog waits for its answer may take, in ms, before
+ * the browser gives up on it (a `TimeoutError`, handled as no answer). Just
+ * above nginx's `proxy_read_timeout` for `/api/` (60 s, nginx.conf): a slow
+ * backend is answered by nginx's 504 first, and only a dead connection is
+ * cut here.
+ */
+export const WRITE_DEADLINE_MS = 70_000;
+
+/** Per-call options: `timeoutMs` aborts the call after that long. */
+export interface ApiCallOptions {
+  timeoutMs?: number;
+}
+
+/** The `fetch` init for `options`' deadline: nothing without one. */
+function deadline(options?: ApiCallOptions): { signal?: AbortSignal } {
+  return options?.timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(options.timeoutMs) };
+}
+
+/**
  * The API helpers each take an `operation`: a stable name for the call
  * (`api.<resource>.<action>`), sent as the `logger` of an error report so
  * the weekly digest can tell one failing call from another.
@@ -162,34 +181,51 @@ export async function apiGet<T>(path: string, operation: string): Promise<T> {
   return handleResponse<T>(response, apiRequestInfo('GET', path, operation));
 }
 
-export async function apiPost<T>(path: string, body: unknown, operation: string): Promise<T> {
+export async function apiPost<T>(
+  path: string,
+  body: unknown,
+  operation: string,
+  options?: ApiCallOptions
+): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    ...deadline(options),
   });
   return handleResponse<T>(response, apiRequestInfo('POST', path, operation));
 }
 
-export async function apiPut<T>(path: string, body: unknown, operation: string): Promise<T> {
+export async function apiPut<T>(
+  path: string,
+  body: unknown,
+  operation: string,
+  options?: ApiCallOptions
+): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    ...deadline(options),
   });
   return handleResponse<T>(response, apiRequestInfo('PUT', path, operation));
 }
 
-export async function apiDelete<T>(path: string, operation: string): Promise<T> {
+export async function apiDelete<T>(
+  path: string,
+  operation: string,
+  options?: ApiCallOptions
+): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: 'DELETE',
     headers: {
       'Content-Type': 'application/json',
     },
+    ...deadline(options),
   });
   return handleResponse<T>(response, apiRequestInfo('DELETE', path, operation));
 }

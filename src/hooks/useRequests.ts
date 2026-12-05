@@ -32,12 +32,12 @@ export function useCreateRequest(jurisdiction: Jurisdiction, inmateId: number) {
 }
 
 /**
- * Whether a failed request edit may still have been saved: there was no
- * answer (a network failure, an unreadable body), or a 5xx, which may come
- * from a proxy after the backend wrote (a 502 when the answer was lost).
- * Only a 4xx is a clean refusal.
+ * Whether a failed write to a request (an edit, a delete) may still have
+ * been done: there was no answer (a network failure, none before the call's
+ * deadline, an unreadable body), or a 5xx, which may come from a proxy after the backend wrote (a 502 when
+ * the answer was lost). Only a 4xx is a clean refusal.
  */
-export function editMayHaveSaved(error: unknown): boolean {
+export function writeMayHaveLanded(error: unknown): boolean {
   return !(error instanceof ApiError) || error.status >= 500;
 }
 
@@ -75,11 +75,11 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
       );
       void queryClient.invalidateQueries({ queryKey: inmateKey });
     },
-    // The edit may have been saved (`editMayHaveSaved`), or a 404 means the
+    // The edit may have been saved (`writeMayHaveLanded`), or a 404 means the
     // request was deleted elsewhere: either way the list may be wrong, so
     // reload it to show the truth.
     onError: (error) => {
-      if (editMayHaveSaved(error) || (error instanceof ApiError && error.status === 404)) {
+      if (writeMayHaveLanded(error) || (error instanceof ApiError && error.status === 404)) {
         void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
       }
     },
@@ -90,9 +90,21 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (code: string) => deleteRequest(code),
+    mutationFn: ({ code, contentsRevision }: { code: string; contentsRevision?: number }) =>
+      deleteRequest(code, contentsRevision),
+    // As for an edit: offline, it fails at once instead of being held and
+    // sent on reconnect, long after the dialog could be gone.
+    networkMode: 'always',
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+    },
+    // The delete may have been done (`writeMayHaveLanded`), or a 404 means
+    // the request was deleted elsewhere: either way the list may be wrong,
+    // so reload it to show the truth.
+    onError: (error) => {
+      if (writeMayHaveLanded(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      }
     },
   });
 }
