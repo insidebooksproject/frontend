@@ -317,6 +317,87 @@ describe('RequestEditDialog', () => {
     expect(writes().map(({ method }) => method)).toEqual(['POST', 'PUT']);
   });
 
+  describe('dismissed while a save is in flight', () => {
+    // Each way to dismiss the dialog; Cancel is disabled once the PUT is sent.
+    const dismissals: [string, () => Promise<unknown>][] = [
+      ['Escape', () => userEvent.keyboard('{Escape}')],
+      ['Cancel', () => page.getByRole('button', { name: 'Cancel' }).click()],
+      ['the X', () => page.getByRole('button', { name: 'Close' }).click()],
+      [
+        'a click outside',
+        async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
+      ],
+    ];
+
+    async function startFilling(check: Promise<Answer>) {
+      route = (method, _path, body) => {
+        if (method === 'POST') return check;
+        if (method === 'PUT') return { status: 200, body: { ...tossed, ...(body as object) } };
+      };
+      await renderList([tossed]);
+      await openEdit('2026-01-12');
+      await page.getByRole('radio', { name: 'Filled' }).click();
+      await saveButton().click();
+      await expect.element(page.getByRole('button', { name: 'Checking...' })).toBeInTheDocument();
+    }
+
+    it.each(dismissals)('never saves once dismissed by %s while checking', async (_, dismiss) => {
+      const check = later();
+      await startFilling(check.promise);
+
+      await dismiss();
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      check.resolve({ status: 200, body: {} });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect(writes().map(({ method }) => method)).toEqual(['POST']);
+      expect(toast.success).not.toHaveBeenCalled();
+      await expect.element(page.getByRole('button', { name: 'Edit request' })).toHaveFocus();
+    });
+
+    it("leaves a reopened dialog alone when the first opening's check comes back", async () => {
+      const check = later();
+      await startFilling(check.promise);
+      await userEvent.keyboard('{Escape}');
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      await openEdit('2026-01-12');
+
+      check.resolve({ status: 200, body: { postmarkdate: 'Too soon' } });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      await expect.element(page.getByRole('dialog', { name: 'Edit Request' })).toBeVisible();
+      await expect.element(page.getByText('Too soon')).not.toBeInTheDocument();
+      await expect.element(page.getByRole('radio', { name: 'Tossed' })).toBeChecked();
+      await expect.element(saveButton()).toBeDisabled();
+      expect(writes().map(({ method }) => method)).toEqual(['POST']);
+    });
+
+    it("can't be dismissed once the save is sent, until its outcome is known", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const put = later();
+      route = (method) => (method === 'PUT' ? put.promise : undefined);
+      await renderList([filled]);
+      await openEdit('2026-01-10');
+      await page.getByRole('radio', { name: 'Tossed' }).click();
+      await saveButton().click();
+      await expect.element(page.getByRole('button', { name: 'Saving...' })).toHaveFocus();
+
+      await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      for (const [name, dismiss] of dismissals) {
+        if (name !== 'Cancel') await dismiss();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await expect.element(page.getByRole('dialog', { name: 'Edit Request' })).toBeVisible();
+
+      put.resolve({ status: 409, body: { detail: BOOKS_RECORDED } });
+      await expect.element(page.getByText(BOOKS_RECORDED)).toBeInTheDocument();
+      await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+      await userEvent.keyboard('{Escape}');
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      vi.mocked(console.error).mockRestore();
+    });
+  });
+
   it("shows the server's reason for a refusal and stays open", async () => {
     route = (method) => {
       if (method === 'PUT') return { status: 409, body: { detail: BOOKS_RECORDED } };

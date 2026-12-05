@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { Calendar as CalendarIcon, Pencil } from 'lucide-react';
@@ -82,10 +82,39 @@ export function RequestEditDialog({
   printButton,
 }: RequestEditDialogProps) {
   const [open, setOpen] = useState(false);
+  // One per opening, aborted when it is dismissed or the row goes away: the
+  // form checks it after every wait, so a dismissed opening never goes on to
+  // save and its late answers touch nothing. The form is keyed by it, so
+  // each opening starts afresh, even one during the closing animation.
+  const [opening, setOpening] = useState(() => ({ key: 0, controller: new AbortController() }));
+  // Set while a save's PUT is in flight: until its outcome is known the
+  // dialog can't be dismissed (Escape, outside click, Cancel, the X). A ref,
+  // so a dismissal right after the PUT is sent sees it before a re-render.
+  const saving = useRef(false);
   // A tossed request saved as filled now has a label to print: on close,
   // focus goes to its Print Label button, as after creating a filled one,
   // instead of back to Edit.
   const focusPrintButton = useRef(false);
+
+  useEffect(() => {
+    const { controller } = opening;
+    return () => controller.abort();
+  }, [opening]);
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      focusPrintButton.current = false;
+      setOpening({ key: opening.key + 1, controller: new AbortController() });
+      setOpen(true);
+    } else if (!saving.current) {
+      opening.controller.abort();
+      setOpen(false);
+    }
+  };
+
+  const handleSaving = (inFlight: boolean) => {
+    saving.current = inFlight;
+  };
 
   const handleSaved = (before: Request, after: Request) => {
     focusPrintButton.current = before.action === 'Tossed' && after.action === 'Filled';
@@ -93,7 +122,7 @@ export function RequestEditDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button
           size="sm"
@@ -117,11 +146,14 @@ export function RequestEditDialog({
         {/* Mounted only while open, so each opening starts from the request
             as the list shows it. */}
         <RequestEditForm
+          key={opening.key}
           request={request}
           jurisdiction={jurisdiction}
           inmateId={inmateId}
+          signal={opening.controller.signal}
+          onSaving={handleSaving}
           onSaved={handleSaved}
-          onCancel={() => setOpen(false)}
+          onCancel={() => handleOpenChange(false)}
         />
       </DialogContent>
     </Dialog>
@@ -132,12 +164,18 @@ function RequestEditForm({
   request,
   jurisdiction,
   inmateId,
+  signal,
+  onSaving,
   onSaved,
   onCancel,
 }: {
   request: Request;
   jurisdiction: Jurisdiction;
   inmateId: number;
+  /** Aborted when this opening is dismissed: what is in flight then stops. */
+  signal: AbortSignal;
+  /** Called with true as the PUT is sent and false once its outcome is known. */
+  onSaving: (inFlight: boolean) => void;
   /** Called with the request as the dialog opened on it, and as saved. */
   onSaved: (before: Request, after: Request) => void;
   onCancel: () => void;
@@ -208,11 +246,16 @@ function RequestEditForm({
 
   const save = async (payload: RequestUpdate) => {
     setPhase('saving');
+    onSaving(true);
     try {
       const saved = await updateMutation.mutateAsync({ code: original.code, data: payload });
+      onSaving(false);
+      if (signal.aborted) return;
       toast.success('Request updated');
       onSaved(original, saved);
     } catch (err) {
+      onSaving(false);
+      if (signal.aborted) return;
       // Unexpected failures (5xx) are reported by the query client; a
       // refusal is the volunteer's to read, so the dialog stays open on it.
       // Without an answer the edit may have been saved: the list reloads
@@ -222,9 +265,10 @@ function RequestEditForm({
     }
   };
 
+  // A dismissed opening's form is left as it is: it is closing.
   const finish = () => {
     submitting.current = false;
-    setPhase('idle');
+    if (!signal.aborted) setPhase('idle');
   };
 
   // Save is disabled only when nothing changed: disabling it while a save is
@@ -245,10 +289,13 @@ function RequestEditForm({
         try {
           found = await validateMutation.mutateAsync({ code: original.code, data: payload });
         } catch (err) {
+          if (signal.aborted) return;
           console.error('Failed to validate request:', err);
           setError(errorMessage(err));
           return;
         }
+        // Dismissed while checking: nothing more, and above all no save.
+        if (signal.aborted) return;
         if (found.entry_age || found.release || found.postmarkdate) {
           setWarned({ warnings: found, payload });
           return;
@@ -396,7 +443,7 @@ function RequestEditForm({
       </fieldset>
 
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onCancel}>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={phase === 'saving'}>
           Cancel
         </Button>
         <Button type="button" onClick={handleSave} disabled={!changed} autoFocus={backFromWarnings}>
