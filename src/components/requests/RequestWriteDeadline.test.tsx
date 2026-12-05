@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
 import { page, userEvent } from 'vitest/browser';
-import { useQuery } from '@tanstack/react-query';
-import { QueryWrapper } from '@/test/utils';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { RequestList } from './RequestList';
 import { WRITE_DEADLINE_MS } from '@/lib/api/client';
+import { resetErrorReporting } from '@/lib/errorReporting';
+import { createQueryClient } from '@/lib/queryClient';
 import * as serverConfigApi from '@/lib/api/serverConfig';
 import type { Request } from '@/types';
 
@@ -53,10 +54,12 @@ async function renderInmate(request: Request) {
       <RequestList requests={data.requests} jurisdiction="Texas" inmateId={12345} />
     ) : null;
   }
+  // The app's own query client, whose error handler reports what
+  // `shouldReportQueryError` takes.
   await render(
-    <QueryWrapper>
+    <QueryClientProvider client={createQueryClient()}>
       <InmateRequests />
-    </QueryWrapper>
+    </QueryClientProvider>
   );
 }
 
@@ -67,6 +70,7 @@ describe('a request write that is never answered', () => {
     vi.mocked(serverConfigApi.getServerConfig).mockResolvedValue({ timezone: 'America/Chicago' });
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(100));
     sent = [];
+    resetErrorReporting();
     window.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
       const path = String(input);
