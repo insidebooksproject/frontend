@@ -283,7 +283,7 @@ describe('RequestEditDialog', () => {
     await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
     await openEdit('2026-01-10');
     await page.getByRole('radio', { name: 'Tossed' }).click();
-    route = (method, path, body) => {
+    route = (method, _path, body) => {
       if (method === 'PUT') return { status: 200, body: { ...other, ...(body as object) } };
     };
     await saveButton().click();
