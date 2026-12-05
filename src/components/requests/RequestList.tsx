@@ -178,10 +178,9 @@ export function RequestList({
     try {
       await deleteRequestMutation.mutateAsync({
         code: requestToDelete,
-        contentsRevision:
-          deleteContents.status === 'loaded' && deleteContents.items.length > 0
-            ? deleteContents.revision
-            : undefined,
+        // Sent even with no books shown, so one added since is refused as
+        // a change to what was shown, not as books to delete first.
+        contentsRevision: deleteContents.status === 'loaded' ? deleteContents.revision : undefined,
       });
       setDeleteDialogOpen(false);
       setRequestToDelete(null);

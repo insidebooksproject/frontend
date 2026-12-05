@@ -295,7 +295,8 @@ describe('RequestList', () => {
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
 
     await expect.poll(() => vi.mocked(toast.success).mock.calls.length).toBe(1);
-    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', undefined);
+    // With the revision of the (empty) package shown.
+    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', 0);
   });
 
   it('lists the books and deletes them with the request', async () => {
