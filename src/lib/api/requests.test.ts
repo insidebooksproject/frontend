@@ -162,6 +162,29 @@ describe('Requests API', () => {
         })
       );
     });
+
+    it('sends the contents revision shown, and names the call without it', async () => {
+      const detail = "The package's books changed since they were shown; check them and try again.";
+      mockFetch.mockResolvedValue(
+        new Response(JSON.stringify({ detail }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      const error = await deleteRequest('TEX-12345-1', 0).catch((e: unknown) => e);
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/api/requests/TEX-12345-1?contents_revision=0',
+        expect.objectContaining({ method: 'DELETE' })
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        status: 409,
+        message: detail,
+        request: { method: 'DELETE', route: '/requests/:id', operation: 'api.requests.delete' },
+      });
+    });
   });
 
   describe('getRequestLabel', () => {
