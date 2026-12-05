@@ -48,6 +48,8 @@ interface RequestListProps {
   inmateId: number;
   children?: React.ReactNode;
   focusRequestIndex?: number | null;
+  /** The Print Label button of `focusRequestIndex` has been focused. */
+  onRequestFocused?: () => void;
   onPrintLabel?: () => void;
 }
 
@@ -57,6 +59,7 @@ export function RequestList({
   inmateId,
   children,
   focusRequestIndex,
+  onRequestFocused,
   onPrintLabel,
 }: RequestListProps) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -70,27 +73,32 @@ export function RequestList({
       new Date(a.date_postmarked + 'T00:00:00').getTime()
   );
 
-  // Focus print button when a new request is created
+  // Focus print button when a new request is created. Focusing it consumes
+  // the request (onRequestFocused), so a later reload of the list (an edit, a
+  // delete) doesn't pull the focus back to it, where Enter would reprint.
   useEffect(() => {
     if (focusRequestIndex !== null && focusRequestIndex !== undefined) {
       // Retry mechanism to wait for DOM to update after query refetch
       let attempts = 0;
       const maxAttempts = 10;
+      let timer: ReturnType<typeof setTimeout>;
 
       const tryFocus = () => {
         const button = printButtonRefs.current.get(focusRequestIndex);
         if (button) {
           button.focus();
+          onRequestFocused?.();
         } else if (attempts < maxAttempts) {
           attempts++;
-          setTimeout(tryFocus, 100);
+          timer = setTimeout(tryFocus, 100);
         }
       };
 
       // Start trying after a small initial delay
-      setTimeout(tryFocus, 100);
+      timer = setTimeout(tryFocus, 100);
+      return () => clearTimeout(timer);
     }
-  }, [focusRequestIndex, requests]);
+  }, [focusRequestIndex, requests, onRequestFocused]);
 
   const handleDeleteClick = (code: string) => {
     setRequestToDelete(code);

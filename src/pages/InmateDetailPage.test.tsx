@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
+import { format } from 'date-fns';
 import { page } from 'vitest/browser';
 import { createTestQueryClient, createWrapper } from '@/test/utils';
 import { InmateDetailPage } from './InmateDetailPage';
@@ -451,6 +452,65 @@ describe('InmateDetailPage', () => {
 
       await expect.element(page.getByText('Inmate not found.')).toBeInTheDocument();
       expect(fetchCalls('GET', INMATE)).toHaveLength(0);
+    });
+  });
+
+  describe('focus after adding a request', () => {
+    afterEach(() => {
+      document.cookie = 'ibp_last_postmark_date=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+    });
+
+    it('focuses the new Print Label button once, not again when the list reloads', async () => {
+      let inmate = { ...mockInmate };
+      const added = {
+        index: 2,
+        code: 'TEX-12345-2',
+        date_postmarked: '2024-12-22',
+        date_processed: '2024-12-23',
+        action: 'Filled',
+      };
+      mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        if (method === 'POST' && url.endsWith('/lookups')) return jsonResponse(inmate, 201);
+        if (method === 'POST' && url.endsWith('/requests/validate')) return jsonResponse({});
+        if (method === 'POST' && url.endsWith('/requests')) {
+          inmate = { ...inmate, requests: [...inmate.requests, added] };
+          return jsonResponse(added);
+        }
+        if (method === 'GET') return jsonResponse(inmate);
+        return jsonResponse({ detail: `unexpected ${method} ${url}` }, 500);
+      });
+      // The postmark date the form remembers from earlier today.
+      const savedOn = format(new Date(), 'yyyy-MM-dd');
+      const remembered = `${new Date(2024, 11, 22).toISOString()}|${savedOn}`;
+      document.cookie = `ibp_last_postmark_date=${encodeURIComponent(remembered)};path=/`;
+      const queryClient = createTestQueryClient();
+
+      const Wrapper = createClientWrapper(queryClient);
+      await render(<InmateDetailPage />, { wrapper: Wrapper });
+      await page.getByRole('button', { name: 'Fill' }).click();
+
+      const printAdded = page
+        .getByRole('row', { name: /2024-12-22/ })
+        .getByRole('button', { name: 'Print request label' });
+      await expect.element(printAdded).toHaveFocus();
+
+      // The volunteer moves on; then the list reloads with a change (an edit
+      // of another request, say), which must not pull the focus back.
+      const backLink = page.getByRole('link', { name: /Back to search/ });
+      (backLink.element() as HTMLElement).focus();
+      inmate = {
+        ...inmate,
+        requests: inmate.requests.map((request) =>
+          request.index === 1 ? { ...request, date_postmarked: '2024-12-19' } : request
+        ),
+      };
+      await queryClient.invalidateQueries({ queryKey: ['inmates', 'Texas', 12345] });
+
+      await expect.element(page.getByText('2024-12-19')).toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await expect.element(backLink).toHaveFocus();
     });
   });
 });

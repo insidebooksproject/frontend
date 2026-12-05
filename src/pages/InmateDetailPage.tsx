@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useParams, Link, useLocation } from 'react-router-dom';
 import { InmateProfile, InmateProfileSkeleton, PronounsDialog } from '@/components/inmates';
 import { RequestList, RequestForm, RequestListSkeleton } from '@/components/requests';
@@ -12,6 +12,8 @@ import type { Jurisdiction } from '@/types';
 export function InmateDetailPage() {
   const { jurisdiction, id } = useParams<{ jurisdiction: string; id: string }>();
   const [focusRequestIndex, setFocusRequestIndex] = useState<number | null>(null);
+  // Stable, so the list's focus effect doesn't restart on every render.
+  const handleRequestFocused = useCallback(() => setFocusRequestIndex(null), []);
   const [commentDialogOpen, setCommentDialogOpen] = useState(false);
   const [pronounsDialogOpen, setPronounsDialogOpen] = useState(false);
   const { globalSearchRef } = useGlobalSearch();
@@ -122,6 +124,7 @@ export function InmateDetailPage() {
           jurisdiction={jurisdiction as Jurisdiction}
           inmateId={inmateId}
           focusRequestIndex={focusRequestIndex}
+          onRequestFocused={handleRequestFocused}
           onPrintLabel={handlePrintLabel}
         >
           <RequestForm
