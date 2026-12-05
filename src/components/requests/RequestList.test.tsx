@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
 import { page, userEvent } from 'vitest/browser';
-import { useQuery } from '@tanstack/react-query';
+import { onlineManager, useQuery } from '@tanstack/react-query';
 import { QueryWrapper } from '@/test/utils';
 import { toast } from 'sonner';
 import { RequestList, LabelPdfNotice } from './RequestList';
@@ -500,6 +500,28 @@ describe('RequestList', () => {
       expect(await page.getByText(/Bad Gateway|NetworkError/).query()).toBeNull();
       await expect.poll(() => loads).toBe(2);
       await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+    });
+
+    it('fails at once while the browser is offline, instead of deleting on reconnect', async () => {
+      // Offline, fetch fails without an answer.
+      vi.mocked(deleteRequest).mockRejectedValue(
+        new TypeError('NetworkError when attempting to fetch resource.')
+      );
+      await renderInmate([mockRequests[0]]);
+      await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+      onlineManager.setOnline(false);
+      try {
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+        await expect.element(page.getByText(UNCONFIRMED)).toBeInTheDocument();
+        expect(deleteRequest).toHaveBeenCalledTimes(1);
+        await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+      } finally {
+        onlineManager.setOnline(true);
+      }
+      // Nothing held back is sent on reconnect.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(deleteRequest).toHaveBeenCalledTimes(1);
     });
 
     it('closes when the reloaded list shows the request deleted after all', async () => {

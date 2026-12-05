@@ -92,6 +92,9 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
   return useMutation({
     mutationFn: ({ code, contentsRevision }: { code: string; contentsRevision?: number }) =>
       deleteRequest(code, contentsRevision),
+    // As for an edit: offline, it fails at once instead of being held and
+    // sent on reconnect, long after the dialog could be gone.
+    networkMode: 'always',
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
     },
