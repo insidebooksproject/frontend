@@ -98,6 +98,10 @@ export function RequestList({
   // dismissal starts: during the closing animation the focused Delete
   // button is still mounted, and Enter on it must do nothing.
   const deleteDialogShown = useRef(false);
+  // Set while the DELETE is in flight: until it has answered, the dialog
+  // can't be dismissed (Escape, outside click, Cancel, the X) nor submitted
+  // again. A ref, so a press right after the first sees it before a render.
+  const deleting = useRef(false);
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -178,14 +182,16 @@ export function RequestList({
   const registeredBooks = books.filter((item) => item.registered_at);
 
   const closeDeleteDialog = () => {
+    if (deleting.current) return;
     deleteDialogShown.current = false;
     setDeleteDialogOpen(false);
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteDialogShown.current) return;
+    if (!deleteDialogShown.current || deleting.current) return;
     if (requestToDelete === null || deleteContents.status === 'loading') return;
 
+    deleting.current = true;
     try {
       await deleteRequestMutation.mutateAsync({
         code: requestToDelete,
@@ -193,12 +199,14 @@ export function RequestList({
         // a change to what was shown, not as books to delete first.
         contentsRevision: deleteContents.status === 'loaded' ? deleteContents.revision : undefined,
       });
+      deleting.current = false;
       closeDeleteDialog();
       setRequestToDelete(null);
       toast.success(
         books.length > 0 ? `Request and its ${booksText(books.length)} deleted` : 'Request deleted'
       );
     } catch (error) {
+      deleting.current = false;
       console.error('Failed to delete request:', error);
       // The dialog stays open with the reason; show the current books again.
       if (error instanceof ApiError && error.status === 409) loadDeleteContents(requestToDelete);
@@ -354,7 +362,11 @@ export function RequestList({
           )}
 
           <DialogFooter>
-            <Button variant="outline" onClick={closeDeleteDialog}>
+            <Button
+              variant="outline"
+              onClick={closeDeleteDialog}
+              disabled={deleteRequestMutation.isPending}
+            >
               Cancel
             </Button>
             <Button

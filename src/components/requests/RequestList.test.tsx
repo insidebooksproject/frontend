@@ -330,6 +330,70 @@ describe('RequestList', () => {
       .toBeDisabled();
   });
 
+  describe('while the delete is in flight', () => {
+    const dismissals: [string, () => Promise<unknown>][] = [
+      ['Escape', () => userEvent.keyboard('{Escape}')],
+      ['the X', () => page.getByRole('button', { name: 'Close' }).click()],
+      [
+        'a click outside',
+        async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
+      ],
+    ];
+
+    /** Confirm a delete whose answer comes when the test calls `answer`. */
+    async function confirmDeferred() {
+      let answer: (error?: unknown) => void = () => {};
+      vi.mocked(deleteRequest).mockReturnValue(
+        new Promise<void>((resolve, reject) => {
+          answer = (error) => (error === undefined ? resolve() : reject(error));
+        })
+      );
+      vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')], 4));
+      await openDeleteDialog();
+      const confirm = page.getByRole('button', { name: 'Delete request and 1 book' });
+      await expect.element(confirm).toBeEnabled();
+      // Twice before any render: only one DELETE goes.
+      const button = confirm.element() as HTMLElement;
+      button.click();
+      button.click();
+      await expect.element(page.getByRole('button', { name: 'Deleting...' })).toBeInTheDocument();
+      return (error?: unknown) => answer(error);
+    }
+
+    it("can't be dismissed or sent again until the DELETE answers", async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const answer = await confirmDeferred();
+
+        await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+        for (const [, dismiss] of dismissals) await dismiss();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+        expect(deleteRequest).toHaveBeenCalledTimes(1);
+
+        const detail =
+          "The package's books changed since they were shown; check them and try again.";
+        answer(new ApiError(409, detail, { detail }));
+        await expect.element(page.getByText(detail)).toBeInTheDocument();
+        await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+        await userEvent.keyboard('{Escape}');
+        await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
+
+    it('closes once the DELETE succeeds, not before', async () => {
+      const answer = await confirmDeferred();
+      await userEvent.keyboard('{Escape}');
+      await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+
+      answer();
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      expect(toast.success).toHaveBeenCalledWith('Request and its 1 book deleted');
+    });
+  });
+
   describe('during the closing animation', () => {
     // The tests load no stylesheet, so the dialog has no exit animation and
     // unmounts at once. This keeps a closed dialog mounted (Radix waits for
