@@ -1,14 +1,17 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   createRequest,
+  updateRequest,
   deleteRequest,
   getRequestLabel,
   getRequestLabelPdfUrl,
   getInmateWarnings,
   validateRequest,
+  validateRequestUpdate,
 } from '@/lib/api';
+import { ApiError } from '@/lib/api/client';
 import { printLabelViaPrintServer } from '@/lib/printServer';
-import type { Jurisdiction, RequestCreate } from '@/types';
+import type { Inmate, Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
 
 export function useInmateWarnings(jurisdiction: Jurisdiction, inmateId: number) {
   return useQuery({
@@ -28,6 +31,61 @@ export function useCreateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   });
 }
 
+/**
+ * Whether a failed request edit may still have been saved: there was no
+ * answer (a network failure, an unreadable body), or a 5xx, which may come
+ * from a proxy after the backend wrote (a 502 when the answer was lost).
+ * Only a 4xx is a clean refusal.
+ */
+export function editMayHaveSaved(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status >= 500;
+}
+
+/**
+ * Correct a request in place. The saved request replaces its row in the
+ * cached inmate (`useInmate`'s query) at once, so the list shows the edit
+ * (and, for a request now Filled, its Print Label button) when the edit
+ * dialog closes; the inmate and its warnings then reload in the background,
+ * not awaited: the edit has committed, and a slow or failed reload must not
+ * hold the dialog at "Saving...".
+ */
+export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
+      updateRequest(code, data),
+    // Offline, react-query would hold the PUT and send it on reconnect, long
+    // after the dialog could be gone; sent at once, it fails at once instead.
+    networkMode: 'always',
+    onSuccess: async (saved) => {
+      const inmateKey = ['inmates', jurisdiction, inmateId];
+      // A load of the inmate already in flight may have read the request
+      // before the edit: cancelled, it can't overwrite the saved row after.
+      await queryClient.cancelQueries({ queryKey: inmateKey, exact: true });
+      queryClient.setQueryData<Inmate>(
+        inmateKey,
+        (inmate) =>
+          inmate && {
+            ...inmate,
+            requests: inmate.requests.map((request) =>
+              request.code === saved.code ? saved : request
+            ),
+          }
+      );
+      void queryClient.invalidateQueries({ queryKey: inmateKey });
+    },
+    // The edit may have been saved (`editMayHaveSaved`), or a 404 means the
+    // request was deleted elsewhere: either way the list may be wrong, so
+    // reload it to show the truth.
+    onError: (error) => {
+      if (editMayHaveSaved(error) || (error instanceof ApiError && error.status === 404)) {
+        void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      }
+    },
+  });
+}
+
 export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
   const queryClient = useQueryClient();
 
@@ -43,6 +101,26 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
 export function useValidateRequest(jurisdiction: Jurisdiction, inmateId: number) {
   return useMutation({
     mutationFn: (data: RequestCreate) => validateRequest(jurisdiction, inmateId, data),
+  });
+}
+
+/**
+ * The warnings for a request's correction. A 404 (the request was deleted
+ * elsewhere) reloads the inmate, so its row goes away.
+ */
+export function useValidateRequestUpdate(jurisdiction: Jurisdiction, inmateId: number) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ code, data }: { code: string; data: RequestUpdate }) =>
+      validateRequestUpdate(code, data),
+    // As for the save: never held until the browser is back online.
+    networkMode: 'always',
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      }
+    },
   });
 }
 

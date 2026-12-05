@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useParams, Link, useLocation } from 'react-router-dom';
-import { InmateProfile, InmateProfileSkeleton } from '@/components/inmates';
+import { InmateProfile, InmateProfileSkeleton, PronounsDialog } from '@/components/inmates';
 import { RequestList, RequestForm, RequestListSkeleton } from '@/components/requests';
 import { CommentList, CommentForm, CommentListSkeleton } from '@/components/comments';
 import { Button } from '@/components/ui/button';
@@ -11,8 +11,13 @@ import type { Jurisdiction } from '@/types';
 
 export function InmateDetailPage() {
   const { jurisdiction, id } = useParams<{ jurisdiction: string; id: string }>();
-  const [focusRequestIndex, setFocusRequestIndex] = useState<number | null>(null);
+  // The request just created whose Print Label button gets the focus, and
+  // for which inmate: one created for another inmate is never focused here.
+  const [focusRequest, setFocusRequest] = useState<{ inmate: string; index: number } | null>(null);
+  // Stable, so the list's focus effect doesn't restart on every render.
+  const handleRequestFocused = useCallback(() => setFocusRequest(null), []);
   const [commentDialogOpen, setCommentDialogOpen] = useState(false);
+  const [pronounsDialogOpen, setPronounsDialogOpen] = useState(false);
   const { globalSearchRef } = useGlobalSearch();
   const location = useLocation();
 
@@ -24,6 +29,11 @@ export function InmateDetailPage() {
   const backToSearchState = { fromInmateDetail: true };
 
   const inmateId = id ? parseInt(id, 10) : 0;
+  // Navigating straight to another inmate (the global search, or back and
+  // forward) keeps this page mounted; the request list is keyed by this, so
+  // its state (an open delete confirmation, say) never carries over.
+  const inmateKey = `${jurisdiction}/${inmateId}`;
+  const focusRequestIndex = focusRequest?.inmate === inmateKey ? focusRequest.index : null;
   // One lookup is recorded per navigation to this page (location.key);
   // refetches after adding/deleting requests or comments are read-only.
   const {
@@ -41,7 +51,7 @@ export function InmateDetailPage() {
       }, 100);
     } else {
       // For Filled requests, focus the Print Label button
-      setFocusRequestIndex(requestIndex);
+      setFocusRequest({ inmate: inmateKey, index: requestIndex });
     }
   };
 
@@ -110,13 +120,19 @@ export function InmateDetailPage() {
       {pageHeader}
 
       <div className="grid items-stretch gap-4 md:grid-cols-2 lg:grid-cols-3">
-        <InmateProfile inmate={inmate} warnings={warnings} />
+        <InmateProfile
+          inmate={inmate}
+          warnings={warnings}
+          onEditPronouns={() => setPronounsDialogOpen(true)}
+        />
 
         <RequestList
+          key={inmateKey}
           requests={inmate.requests}
           jurisdiction={jurisdiction as Jurisdiction}
           inmateId={inmateId}
           focusRequestIndex={focusRequestIndex}
+          onRequestFocused={handleRequestFocused}
           onPrintLabel={handlePrintLabel}
         >
           <RequestForm
@@ -149,6 +165,14 @@ export function InmateDetailPage() {
           />
         </DialogContent>
       </Dialog>
+
+      <PronounsDialog
+        open={pronounsDialogOpen}
+        onOpenChange={setPronounsDialogOpen}
+        jurisdiction={jurisdiction as Jurisdiction}
+        inmateId={inmateId}
+        pronouns={inmate.pronouns ?? null}
+      />
     </div>
   );
 }

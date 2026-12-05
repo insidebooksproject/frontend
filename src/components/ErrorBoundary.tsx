@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { AlertCircle } from 'lucide-react';
+import { reportCaught, truncate } from '@/lib/errorReporting';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -26,6 +27,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
+    try {
+      const componentStack = errorInfo.componentStack;
+      reportCaught(
+        'ErrorBoundary',
+        error,
+        componentStack ? { componentStack: truncate(componentStack, 2000) } : undefined
+      );
+    } catch {
+      // reporting must never break the fallback
+    }
   }
 
   handleReset = () => {

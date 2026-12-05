@@ -1,11 +1,9 @@
 name: Docker image
 
-# Builds the frontend image for amd64 (beelink demo, desktops) and arm64 (the
-# Raspberry Pi 4 production server) and publishes it to GHCR:
-#   ghcr.io/jonkensta/ibp-frontend:main      latest commit on main
-#   ghcr.io/jonkensta/ibp-frontend:sha-<sha> every pushed commit on main
-#   ghcr.io/jonkensta/ibp-frontend:vX.Y.Z    release tags (production pins one)
-# Pull requests build both platforms but push nothing.
+# Builds the frontend image for amd64 and arm64 (the Raspberry Pi 4
+# production server) and publishes it to ghcr.io/insidebooksproject/frontend,
+# tagged main, sha-<sha> and vX.Y.Z (see README, Deployment). Pull requests
+# build both platforms but push nothing.
 
 on:
   push:
@@ -43,9 +41,21 @@ jobs:
             type=sha,format=short
             type=semver,pattern=v{{version}}
 
+      # The version the app writes into its error reports: the tag for a
+      # release, sha-<short commit> (as the image tag) otherwise.
+      - id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: docker/build-push-action@v6
         with:
           context: .
+          build-args: |
+            IBP_VERSION=${{ steps.version.outputs.version }}
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}

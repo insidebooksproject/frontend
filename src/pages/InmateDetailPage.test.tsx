@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
+import { format } from 'date-fns';
 import { page } from 'vitest/browser';
 import { createTestQueryClient, createWrapper } from '@/test/utils';
 import { InmateDetailPage } from './InmateDetailPage';
@@ -400,6 +401,45 @@ describe('InmateDetailPage', () => {
       await expect.poll(() => fetchCalls('POST', LOOKUPS).length).toBe(2);
     });
 
+    it('records pronouns from the dialog and refreshes the profile without a new lookup', async () => {
+      let inmate: Record<string, unknown> = { ...mockInmate };
+      mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        if (method === 'POST' && url.endsWith('/lookups')) return jsonResponse(inmate, 201);
+        if (method === 'PUT' && url.endsWith('/pronouns')) {
+          const { pronouns, set_by } = JSON.parse(String(init?.body));
+          const set_at = '2026-11-23T12:00:00+00:00';
+          inmate = {
+            ...inmate,
+            pronouns,
+            pronouns_set_by: set_by,
+            pronouns_set_at: set_at,
+          };
+          return jsonResponse({ pronouns, set_by, set_at });
+        }
+        if (method === 'GET') return jsonResponse(inmate);
+        return jsonResponse({ detail: `unexpected ${method} ${url}` }, 500);
+      });
+
+      const Wrapper = createTestWrapper();
+      await render(<InmateDetailPage />, { wrapper: Wrapper });
+
+      await page.getByRole('button', { name: 'Record pronouns from a letter' }).click();
+      await page.getByRole('radio', { name: 'they/them' }).click();
+      await page.getByLabelText('Your initials').fill('QZ');
+      await page.getByRole('button', { name: 'Save' }).click();
+
+      await expect
+        .element(page.getByText('they/them', { exact: true }))
+        .toHaveAttribute('title', 'Recorded by QZ on 2026-11-23');
+      await expect
+        .element(page.getByRole('button', { name: 'Record pronouns from a letter' }))
+        .not.toBeInTheDocument();
+      expect(fetchCalls('PUT', /\/inmates\/Texas\/12345\/pronouns$/)).toHaveLength(1);
+      expect(fetchCalls('POST', LOOKUPS)).toHaveLength(1);
+    });
+
     it('shows the lookup error and does not fall back to the read-only GET', async () => {
       mockFetch.mockImplementation(async (url: string, init?: RequestInit) =>
         init?.method === 'POST' && url.endsWith('/lookups')
@@ -412,6 +452,156 @@ describe('InmateDetailPage', () => {
 
       await expect.element(page.getByText('Inmate not found.')).toBeInTheDocument();
       expect(fetchCalls('GET', INMATE)).toHaveLength(0);
+    });
+  });
+
+  describe('focus after adding a request', () => {
+    afterEach(() => {
+      document.cookie = 'ibp_last_postmark_date=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+    });
+
+    it('focuses the new Print Label button once, not again when the list reloads', async () => {
+      let inmate = { ...mockInmate };
+      const added = {
+        index: 2,
+        code: 'TEX-12345-2',
+        date_postmarked: '2024-12-22',
+        date_processed: '2024-12-23',
+        action: 'Filled',
+      };
+      mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        if (method === 'POST' && url.endsWith('/lookups')) return jsonResponse(inmate, 201);
+        if (method === 'POST' && url.endsWith('/requests/validate')) return jsonResponse({});
+        if (method === 'POST' && url.endsWith('/requests')) {
+          inmate = { ...inmate, requests: [...inmate.requests, added] };
+          return jsonResponse(added);
+        }
+        if (method === 'GET') return jsonResponse(inmate);
+        return jsonResponse({ detail: `unexpected ${method} ${url}` }, 500);
+      });
+      // The postmark date the form remembers from earlier today.
+      const savedOn = format(new Date(), 'yyyy-MM-dd');
+      const remembered = `${new Date(2024, 11, 22).toISOString()}|${savedOn}`;
+      document.cookie = `ibp_last_postmark_date=${encodeURIComponent(remembered)};path=/`;
+      const queryClient = createTestQueryClient();
+
+      const Wrapper = createClientWrapper(queryClient);
+      await render(<InmateDetailPage />, { wrapper: Wrapper });
+      await page.getByRole('button', { name: 'Fill' }).click();
+
+      const printAdded = page
+        .getByRole('row', { name: /2024-12-22/ })
+        .getByRole('button', { name: 'Print request label' });
+      await expect.element(printAdded).toHaveFocus();
+
+      // The volunteer moves on; then the list reloads with a change (an edit
+      // of another request, say), which must not pull the focus back.
+      const backLink = page.getByRole('link', { name: /Back to search/ });
+      (backLink.element() as HTMLElement).focus();
+      inmate = {
+        ...inmate,
+        requests: inmate.requests.map((request) =>
+          request.index === 1 ? { ...request, date_postmarked: '2024-12-19' } : request
+        ),
+      };
+      await queryClient.invalidateQueries({ queryKey: ['inmates', 'Texas', 12345] });
+
+      await expect.element(page.getByText('2024-12-19')).toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await expect.element(backLink).toHaveFocus();
+    });
+  });
+
+  describe('moving straight to another inmate', () => {
+    afterEach(() => {
+      document.cookie = 'ibp_last_postmark_date=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
+    });
+
+    it("closes the request list's delete confirmation", async () => {
+      const other = {
+        ...mockInmate,
+        id: 67890,
+        first_name: 'Jane',
+        requests: [{ ...mockInmate.requests[0], code: 'TEX-67890-1' }],
+      };
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        return jsonResponse(url.includes('/67890') ? other : mockInmate);
+      });
+      // Both already loaded, as when coming back to one: no loading state
+      // between them to unmount the list. (The test client's gcTime of 0
+      // would drop the one not shown at once.)
+      const queryClient = createTestQueryClient();
+      queryClient.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+      queryClient.setQueryData(['inmates', 'Texas', 12345], mockInmate);
+      queryClient.setQueryData(['inmates', 'Texas', 67890], other);
+
+      const Wrapper = createClientWrapper(queryClient);
+      const screen = await render(<InmateDetailPage />, { wrapper: Wrapper });
+      await page.getByRole('button', { name: 'Delete request' }).click();
+      await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+
+      // E.g. the global search's redirect to the next inmate.
+      mockId = '67890';
+      mockLocationKey = 'next-inmate';
+      await screen.rerender(<InmateDetailPage />);
+
+      await expect.element(page.getByText('Jane Doe').first()).toBeInTheDocument();
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      expect(fetchCalls('DELETE', /./)).toHaveLength(0);
+    });
+
+    it("doesn't focus the other inmate's row for a request just created", async () => {
+      const added = {
+        index: 2,
+        code: 'TEX-12345-2',
+        date_postmarked: '2024-12-22',
+        date_processed: '2024-12-23',
+        action: 'Filled',
+      };
+      // The other inmate has a Filled request with the same index.
+      const other = {
+        ...mockInmate,
+        id: 67890,
+        first_name: 'Jane',
+        requests: [{ ...added, code: 'TEX-67890-2' }],
+      };
+      mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        if (url.includes('/67890')) return jsonResponse(other);
+        if (method === 'POST' && url.endsWith('/requests/validate')) return jsonResponse({});
+        if (method === 'POST' && url.endsWith('/requests')) return jsonResponse(added);
+        // The list's reload after the create never comes back, so the new
+        // request's button never appears and the focus stays pending.
+        if (method === 'GET' && fetchCalls('POST', /\/requests$/).length) {
+          return new Promise<Response>(() => {});
+        }
+        return jsonResponse(mockInmate);
+      });
+      const savedOn = format(new Date(), 'yyyy-MM-dd');
+      const remembered = `${new Date(2024, 11, 22).toISOString()}|${savedOn}`;
+      document.cookie = `ibp_last_postmark_date=${encodeURIComponent(remembered)};path=/`;
+      const queryClient = createTestQueryClient();
+      queryClient.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+      queryClient.setQueryData(['inmates', 'Texas', 67890], other);
+
+      const Wrapper = createClientWrapper(queryClient);
+      const screen = await render(<InmateDetailPage />, { wrapper: Wrapper });
+      await page.getByRole('button', { name: 'Fill' }).click();
+      await expect.poll(() => fetchCalls('POST', /\/requests$/).length).toBe(1);
+
+      mockId = '67890';
+      mockLocationKey = 'next-inmate';
+      await screen.rerender(<InmateDetailPage />);
+      await expect.element(page.getByText('Jane Doe').first()).toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+
+      await expect
+        .element(page.getByRole('button', { name: 'Print request label' }))
+        .not.toHaveFocus();
     });
   });
 });
