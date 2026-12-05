@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useDeleteRequest, printRequestLabel } from '@/hooks';
-import { ApiError } from '@/lib/api/client';
+import { ApiError, refusalReason } from '@/lib/api/client';
 import { getPackage } from '@/lib/api/packages';
 import type { Request, Jurisdiction, PackageItem } from '@/types';
 import { LABEL_DOWNLOAD_OPERATION } from '@/lib/api/requests';
@@ -31,8 +31,16 @@ type DeleteContents =
   | { status: 'loaded'; items: PackageItem[]; revision: number }
   | { status: 'unknown' };
 
+const DELETE_FAILED_MESSAGE = 'The request could not be deleted. Try again.';
+
+/**
+ * Why the delete failed: the server's own reason for a refusal (a 409 when
+ * the books changed or one is registered, a 404 when the request is gone),
+ * else a generic one. A 5xx or a 422 has no reason a volunteer can act on
+ * (`refusalReason`).
+ */
 function deleteErrorMessage(error: unknown): string {
-  return error instanceof ApiError ? error.message : 'The request could not be deleted. Try again.';
+  return refusalReason(error) ?? DELETE_FAILED_MESSAGE;
 }
 
 function booksText(count: number): string {

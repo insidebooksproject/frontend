@@ -331,23 +331,40 @@ describe('RequestList', () => {
 
   it("shows the server's reason when the delete is refused", async () => {
     vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')]));
-    vi.mocked(deleteRequest).mockRejectedValue(
-      new ApiError(
-        409,
-        "The package's books changed since they were shown; check them and try again."
-      )
-    );
+    const detail = "The package's books changed since they were shown; check them and try again.";
+    vi.mocked(deleteRequest).mockRejectedValue(new ApiError(409, detail, { detail }));
     await openDeleteDialog();
 
     await page.getByRole('button', { name: 'Delete package and 1 book' }).click();
 
-    await expect
-      .element(
-        page.getByText("The package's books changed since they were shown", { exact: false })
-      )
-      .toBeInTheDocument();
+    await expect.element(page.getByText(detail)).toBeInTheDocument();
     // The books are loaded again to show what's there now.
     await expect.poll(() => vi.mocked(getPackage).mock.calls.length).toBe(2);
+  });
+
+  it.each([
+    ['a 502 from the proxy', new ApiError(502, '<html>Bad Gateway</html>')],
+    [
+      "a 422's field errors",
+      new ApiError(422, '[{"loc":["query"]}]', { detail: [{ loc: ['query'] }] }),
+    ],
+    ['no answer', new TypeError('NetworkError when attempting to fetch resource.')],
+  ])('shows a generic message, not the text of %s', async (_, error) => {
+    vi.mocked(deleteRequest).mockRejectedValue(error);
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await openDeleteDialog();
+
+      await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+      await expect
+        .element(page.getByText('The request could not be deleted. Try again.'))
+        .toBeInTheDocument();
+      expect(await page.getByText(/Bad Gateway|loc|NetworkError/).query()).toBeNull();
+      expect(getPackage).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 
   it('shows only the latest load when the dialog is reopened', async () => {
