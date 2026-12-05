@@ -122,6 +122,11 @@ function mockApi(inmate: unknown) {
   });
 }
 
+/** A request's package (`GET /requests/{code}`), by default without books. */
+function packageOf(request: object, items: object[] = []) {
+  return { request: { ...request, contents_revision: items.length }, items, warnings: {} };
+}
+
 function fetchCalls(method: string, suffix: RegExp) {
   return mockFetch.mock.calls.filter(
     ([url, init]) => (init?.method ?? 'GET') === method && suffix.test(url)
@@ -528,6 +533,8 @@ describe('InmateDetailPage', () => {
       };
       mockFetch.mockImplementation(async (url: string) => {
         if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        // The delete confirmation loads the package's books.
+        if (url.includes('/requests/')) return jsonResponse(packageOf(mockInmate.requests[0]));
         return jsonResponse(url.includes('/67890') ? other : mockInmate);
       });
       // Both already loaded, as when coming back to one: no loading state
@@ -542,6 +549,7 @@ describe('InmateDetailPage', () => {
       const screen = await render(<InmateDetailPage />, { wrapper: Wrapper });
       await page.getByRole('button', { name: 'Delete request' }).click();
       await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+      await expect.element(page.getByText(/are you sure/i)).toBeInTheDocument();
 
       // E.g. the global search's redirect to the next inmate.
       mockId = '67890';
@@ -550,6 +558,59 @@ describe('InmateDetailPage', () => {
 
       await expect.element(page.getByText('Jane Doe').first()).toBeInTheDocument();
       await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      expect(fetchCalls('DELETE', /./)).toHaveLength(0);
+    });
+
+    it("never shows the first inmate's books in the other's delete confirmation", async () => {
+      const other = {
+        ...mockInmate,
+        id: 67890,
+        first_name: 'Jane',
+        requests: [{ ...mockInmate.requests[0], code: 'TEX-67890-1' }],
+      };
+      let finishFirst: (response: Response) => void = () => {};
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.endsWith('/warnings')) return jsonResponse(mockWarnings);
+        // The first inmate's books arrive only after the move.
+        if (url.endsWith('/requests/TEX-12345-1')) {
+          return new Promise<Response>((resolve) => {
+            finishFirst = resolve;
+          });
+        }
+        if (url.endsWith('/requests/TEX-67890-1')) {
+          return jsonResponse(packageOf(other.requests[0]));
+        }
+        return jsonResponse(url.includes('/67890') ? other : mockInmate);
+      });
+      const queryClient = createTestQueryClient();
+      queryClient.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+      queryClient.setQueryData(['inmates', 'Texas', 12345], mockInmate);
+      queryClient.setQueryData(['inmates', 'Texas', 67890], other);
+
+      const Wrapper = createClientWrapper(queryClient);
+      const screen = await render(<InmateDetailPage />, { wrapper: Wrapper });
+      await page.getByRole('button', { name: 'Delete request' }).click();
+      await expect.element(page.getByText("Checking the package's books...")).toBeInTheDocument();
+
+      mockId = '67890';
+      mockLocationKey = 'next-inmate';
+      await screen.rerender(<InmateDetailPage />);
+      await expect.element(page.getByText('Jane Doe').first()).toBeInTheDocument();
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+      await page.getByRole('button', { name: 'Delete request' }).click();
+      await expect.element(page.getByText(/are you sure/i)).toBeInTheDocument();
+      finishFirst(
+        jsonResponse(
+          packageOf(mockInmate.requests[0], [
+            { id: 1, title: 'Dune', author: 'Frank Herbert', registered_at: null },
+          ])
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(await page.getByText('Dune', { exact: false }).query()).toBeNull();
+      await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
       expect(fetchCalls('DELETE', /./)).toHaveLength(0);
     });
 
