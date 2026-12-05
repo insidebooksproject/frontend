@@ -305,7 +305,7 @@ export function RequestList({
               {deleteContents.status === 'loading'
                 ? "Checking the package's books..."
                 : books.length > 0
-                  ? `This package has ${booksText(books.length)} recorded. Deleting it also deletes ${books.length === 1 ? 'that book' : 'these books'}. This can't be undone.`
+                  ? `This request's package has ${booksText(books.length)} recorded. Deleting the request also deletes ${books.length === 1 ? 'that book' : 'these books'}. This can't be undone.`
                   : 'Are you sure you want to delete this request? This action cannot be undone.'}
             </DialogDescription>
           </DialogHeader>
@@ -326,7 +326,7 @@ export function RequestList({
           {registeredBooks.length > 0 && (
             <Alert variant="destructive">
               <AlertDescription>
-                This package can't be deleted: {booksText(registeredBooks.length)}{' '}
+                This request can't be deleted: {booksText(registeredBooks.length)}{' '}
                 {registeredBooks.length === 1 ? 'is' : 'are'} already registered on the TDCJ portal.
               </AlertDescription>
             </Alert>
@@ -354,7 +354,7 @@ export function RequestList({
               {deleteRequestMutation.isPending
                 ? 'Deleting...'
                 : books.length > 0
-                  ? `Delete package and ${booksText(books.length)}`
+                  ? `Delete request and ${booksText(books.length)}`
                   : 'Delete'}
             </Button>
           </DialogFooter>

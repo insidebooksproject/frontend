@@ -298,24 +298,24 @@ describe('RequestList', () => {
     expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', undefined);
   });
 
-  it('lists the books and deletes them with the package', async () => {
+  it('lists the books and deletes them with the request', async () => {
     vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune'), book(2, 'Emma')], 5));
     vi.mocked(deleteRequest).mockResolvedValue(undefined);
     await openDeleteDialog();
 
     await expect
-      .element(page.getByText('This package has 2 books recorded.', { exact: false }))
+      .element(page.getByText("This request's package has 2 books recorded.", { exact: false }))
       .toBeInTheDocument();
     await expect.element(page.getByText('“Dune” by Some Author')).toBeInTheDocument();
     await expect.element(page.getByText('“Emma” by Some Author')).toBeInTheDocument();
-    await page.getByRole('button', { name: 'Delete package and 2 books' }).click();
+    await page.getByRole('button', { name: 'Delete request and 2 books' }).click();
 
     await expect.poll(() => vi.mocked(toast.success).mock.calls.length).toBe(1);
     expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', 5);
     expect(toast.success).toHaveBeenCalledWith('Request and its 2 books deleted');
   });
 
-  it('refuses a package with a book registered on the portal', async () => {
+  it('refuses a request with a book registered on the portal', async () => {
     vi.mocked(getPackage).mockResolvedValue(
       packageWith([book(1, 'Dune', { registered_at: '2026-11-05T12:00:00Z' })])
     );
@@ -325,7 +325,7 @@ describe('RequestList', () => {
       .element(page.getByText('1 book is already registered on the TDCJ portal', { exact: false }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByRole('button', { name: 'Delete package and 1 book' }))
+      .element(page.getByRole('button', { name: 'Delete request and 1 book' }))
       .toBeDisabled();
   });
 
@@ -335,7 +335,7 @@ describe('RequestList', () => {
     vi.mocked(deleteRequest).mockRejectedValue(new ApiError(409, detail, { detail }));
     await openDeleteDialog();
 
-    await page.getByRole('button', { name: 'Delete package and 1 book' }).click();
+    await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
 
     await expect.element(page.getByText(detail)).toBeInTheDocument();
     // The books are loaded again to show what's there now.
