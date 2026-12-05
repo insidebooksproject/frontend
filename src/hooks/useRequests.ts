@@ -95,10 +95,11 @@ export function useDeleteRequest(jurisdiction: Jurisdiction, inmateId: number) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
     },
-    // The delete may have been done (`writeMayHaveLanded`): reload the list
-    // to show the truth.
+    // The delete may have been done (`writeMayHaveLanded`), or a 404 means
+    // the request was deleted elsewhere: either way the list may be wrong,
+    // so reload it to show the truth.
     onError: (error) => {
-      if (writeMayHaveLanded(error)) {
+      if (writeMayHaveLanded(error) || (error instanceof ApiError && error.status === 404)) {
         void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
       }
     },

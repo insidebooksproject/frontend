@@ -513,6 +513,24 @@ describe('RequestList', () => {
       await expect.element(page.getByText(/no requests yet/i)).toBeInTheDocument();
     });
 
+    it('closes, says so and reloads when the request was deleted elsewhere', async () => {
+      vi.mocked(deleteRequest).mockRejectedValue(
+        new ApiError(404, 'Request not found.', { detail: 'Request not found.' })
+      );
+      // A reload that still has it (not caught up yet) doesn't keep the
+      // dialog open.
+      await renderInmate([mockRequests[0]]);
+
+      await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      expect(toast.error).toHaveBeenCalledWith(
+        'This request was deleted, probably at another station.'
+      );
+      await expect.poll(() => loads).toBe(2);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
     it("shows a generic message, not a 422's field errors, and doesn't reload", async () => {
       vi.mocked(deleteRequest).mockRejectedValue(
         new ApiError(422, '[{"loc":["query"]}]', { detail: [{ loc: ['query'] }] })

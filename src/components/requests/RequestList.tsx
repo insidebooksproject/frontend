@@ -18,6 +18,7 @@ import { getPackage } from '@/lib/api/packages';
 import type { Request, Jurisdiction, PackageItem } from '@/types';
 import { LABEL_DOWNLOAD_OPERATION } from '@/lib/api/requests';
 import { reportUnexpectedError } from '@/lib/errorReporting';
+import { REQUEST_DELETED_MESSAGE } from './messages';
 import { RequestEditDialog } from './RequestEditDialog';
 
 /**
@@ -216,6 +217,13 @@ export function RequestList({
     } catch (error) {
       deleting.current = false;
       console.error('Failed to delete request:', error);
+      if (error instanceof ApiError && error.status === 404) {
+        // Deleted elsewhere first: nothing left to confirm. The list reloads
+        // without it (useDeleteRequest).
+        toast.error(REQUEST_DELETED_MESSAGE);
+        closeDeleteDialog();
+        return;
+      }
       // The dialog stays open with the reason; show the current books again.
       if (error instanceof ApiError && error.status === 409) loadDeleteContents(requestToDelete);
     }
