@@ -17,7 +17,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import {
-  editMayHaveSaved,
+  writeMayHaveLanded,
   useServerTimeZone,
   useUpdateRequest,
   useValidateRequestUpdate,
@@ -281,7 +281,7 @@ function RequestEditForm({
       // trying again.
       console.error('Failed to update request:', err);
       announceIfDeleted(err);
-      setError(editMayHaveSaved(err) ? SAVE_UNCONFIRMED_MESSAGE : errorMessage(err));
+      setError(writeMayHaveLanded(err) ? SAVE_UNCONFIRMED_MESSAGE : errorMessage(err));
     }
   };
 
