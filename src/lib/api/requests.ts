@@ -1,11 +1,20 @@
 import type {
   Request,
   RequestCreate,
+  RequestUpdate,
   Jurisdiction,
   InmateWarnings,
   RequestValidationWarnings,
 } from '@/types';
-import { apiGet, apiPost, apiDelete, apiRequestInfo, ApiError, API_BASE_URL } from './client';
+import {
+  apiGet,
+  apiPost,
+  apiPut,
+  apiDelete,
+  apiRequestInfo,
+  ApiError,
+  API_BASE_URL,
+} from './client';
 
 export async function createRequest(
   jurisdiction: Jurisdiction,
@@ -16,6 +25,30 @@ export async function createRequest(
     `/inmates/${encodeURIComponent(jurisdiction)}/${inmateId}/requests`,
     data,
     'api.requests.create'
+  );
+}
+
+/**
+ * Correct a request's postmark date or action in place: it keeps its code, so
+ * a label already printed for it stays valid. The server refuses (409) to toss
+ * a request whose package has books.
+ */
+export async function updateRequest(code: string, data: RequestUpdate): Promise<Request> {
+  return apiPut<Request>(`/requests/${encodeURIComponent(code)}`, data, 'api.requests.update');
+}
+
+/**
+ * The warnings a request would have with `data` (as `validateRequest` gives
+ * for a new one), checked against the inmate's other requests. Saves nothing.
+ */
+export async function validateRequestUpdate(
+  code: string,
+  data: RequestUpdate
+): Promise<RequestValidationWarnings> {
+  return apiPost<RequestValidationWarnings>(
+    `/requests/${encodeURIComponent(code)}/validate`,
+    data,
+    'api.requests.update.validate'
   );
 }
 

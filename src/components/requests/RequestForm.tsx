@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useCreateRequest, useServerTimeZone, useValidateRequest } from '@/hooks';
+import { RequestWarningList } from './RequestWarningList';
 import { isAfterToday, todayDateInTimeZone } from '@/lib/serverDate';
 import type { Jurisdiction, RequestValidationWarnings, Action } from '@/types';
 
@@ -252,10 +253,6 @@ export function RequestForm({ jurisdiction, inmateId, onRequestCreated }: Reques
     }
   };
 
-  const warningList = warnings
-    ? [warnings.entry_age, warnings.release, warnings.postmarkdate].filter(Boolean)
-    : [];
-
   return (
     <>
       <div className="space-y-1">
@@ -337,13 +334,7 @@ export function RequestForm({ jurisdiction, inmateId, onRequestCreated }: Reques
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-2">
-            {warningList.map((warning, index) => (
-              <Alert key={index}>
-                <AlertDescription>{warning}</AlertDescription>
-              </Alert>
-            ))}
-          </div>
+          {warnings && <RequestWarningList warnings={warnings} />}
 
           <DialogFooter className="flex-col sm:flex-row gap-2">
             <Button variant="outline" onClick={() => setShowWarningDialog(false)}>

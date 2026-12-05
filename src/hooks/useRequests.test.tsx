@@ -7,13 +7,16 @@ import {
   useCreateRequest,
   useDeleteRequest,
   useValidateRequest,
+  useUpdateRequest,
+  useValidateRequestUpdate,
   printRequestLabel,
 } from './useRequests';
 import * as api from '@/lib/api';
+import { ApiError } from '@/lib/api/client';
 import * as printServer from '@/lib/printServer';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import type { Jurisdiction, RequestCreate } from '@/types';
+import type { Jurisdiction, RequestCreate, RequestUpdate } from '@/types';
 
 // Mock the API module
 vi.mock('@/lib/api', () => ({
@@ -21,6 +24,8 @@ vi.mock('@/lib/api', () => ({
   createRequest: vi.fn(),
   deleteRequest: vi.fn(),
   validateRequest: vi.fn(),
+  updateRequest: vi.fn(),
+  validateRequestUpdate: vi.fn(),
   getRequestLabel: vi.fn(),
   getRequestLabelPdfUrl: vi.fn((code: string) => `/api/requests/${code}/label.pdf`),
 }));
@@ -101,6 +106,48 @@ function ValidateRequestTest({
       {mutation.data && <div data-testid="result">{JSON.stringify(mutation.data)}</div>}
     </div>
   );
+}
+
+function UpdateRequestTest({
+  jurisdiction,
+  id,
+  code,
+  data,
+}: {
+  jurisdiction: Jurisdiction;
+  id: number;
+  code: string;
+  data: RequestUpdate;
+}) {
+  const mutation = useUpdateRequest(jurisdiction, id);
+  return (
+    <div>
+      <button onClick={() => mutation.mutate({ code, data })}>Mutate</button>
+      {mutation.isPending && <div>Pending</div>}
+      {mutation.isSuccess && <div>Success</div>}
+      {mutation.isError && <div>Error: {(mutation.error as Error).message}</div>}
+    </div>
+  );
+}
+
+function ValidateRequestUpdateTest({ code, data }: { code: string; data: RequestUpdate }) {
+  const mutation = useValidateRequestUpdate('Texas', 12345);
+  return (
+    <div>
+      <button onClick={() => mutation.mutate({ code, data })}>Mutate</button>
+      {mutation.isSuccess && <div>Success</div>}
+      {mutation.data && <div data-testid="result">{JSON.stringify(mutation.data)}</div>}
+    </div>
+  );
+}
+
+function testQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
 }
 
 describe('useRequests', () => {
@@ -419,6 +466,183 @@ describe('useRequests', () => {
       await expect.element(success).toBeInTheDocument();
 
       // Validation should NOT invalidate queries
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('useUpdateRequest', () => {
+    const updated = {
+      index: 1,
+      code: 'TEX-12345-1',
+      date_postmarked: '2024-12-19',
+      date_processed: '2024-12-21',
+      action: 'Filled' as const,
+    };
+    const data: RequestUpdate = { date_postmarked: '2024-12-19', action: 'Filled' };
+
+    it('updates the request by its code and invalidates the inmate query', async () => {
+      const queryClient = testQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      vi.mocked(api.updateRequest).mockResolvedValue(updated);
+
+      await render(
+        <UpdateRequestTest jurisdiction="Federal" id={67890} code="FED-1" data={data} />,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByText('Success')).toBeInTheDocument();
+      expect(api.updateRequest).toHaveBeenCalledWith('FED-1', data);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inmates', 'Federal', 67890] });
+    });
+
+    it('puts the saved request in the cached inmate and succeeds before the reload', async () => {
+      const queryClient = testQueryClient();
+      vi.mocked(api.updateRequest).mockResolvedValue(updated);
+      const other = { ...updated, index: 2, code: 'TEX-12345-2', date_postmarked: '2024-12-01' };
+      const before = { requests: [{ ...updated, date_postmarked: '2024-12-20' }, other] };
+      let loads = 0;
+      // The first load answers; the reload the edit starts never does.
+      const loadInmate = () => {
+        loads += 1;
+        return loads === 1 ? Promise.resolve(before) : new Promise<never>(() => {});
+      };
+      function InmateQuery() {
+        const { data: inmate } = useQuery({
+          queryKey: ['inmates', 'Texas', 12345],
+          queryFn: loadInmate,
+        });
+        return (
+          <div>
+            Postmarks: {inmate?.requests.map((request) => request.date_postmarked).join(', ')}
+          </div>
+        );
+      }
+
+      await render(
+        <>
+          <InmateQuery />
+          <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />
+        </>,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await expect.element(page.getByText('Postmarks: 2024-12-20, 2024-12-01')).toBeInTheDocument();
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByText('Success')).toBeInTheDocument();
+      await expect.element(page.getByText('Postmarks: 2024-12-19, 2024-12-01')).toBeInTheDocument();
+      // The reload was started, in the background.
+      expect(loads).toBe(2);
+    });
+
+    it('keeps a load of the inmate begun before the save from overwriting it', async () => {
+      // The volunteer left the inmate's page while its reload was in flight,
+      // then the save answered: the query is inactive, so invalidating it
+      // doesn't refetch it (and so doesn't cancel the old load either).
+      const queryClient = testQueryClient();
+      const key = ['inmates', 'Texas', 12345];
+      const before = { requests: [{ ...updated, date_postmarked: '2024-12-20' }] };
+      let answerLoad = () => {};
+      queryClient.setQueryData(key, before);
+      // Cancelled by the save, so it rejects.
+      queryClient
+        .fetchQuery({
+          queryKey: key,
+          queryFn: () =>
+            new Promise<typeof before>((resolve) => {
+              answerLoad = () => resolve(before);
+            }),
+        })
+        .catch(() => {});
+      vi.mocked(api.updateRequest).mockResolvedValue(updated);
+
+      await render(
+        <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+      await expect.element(page.getByText('Success')).toBeInTheDocument();
+
+      answerLoad();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(queryClient.getQueryData(key)).toEqual({ requests: [updated] });
+    });
+
+    it("shows the server's refusal as the error", async () => {
+      vi.mocked(api.updateRequest).mockRejectedValue(
+        new Error('Request has books recorded; delete them first.')
+      );
+
+      await render(
+        <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />,
+        { wrapper: createWrapper() }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect
+        .element(page.getByText('Error: Request has books recorded; delete them first.'))
+        .toBeInTheDocument();
+    });
+
+    it.each([
+      ['no answer', new TypeError('NetworkError when attempting to fetch resource.'), true],
+      ['a 404', new ApiError(404, 'Request not found.', { detail: 'Request not found.' }), true],
+      ['a 409', new ApiError(409, 'Request has books.', { detail: 'Request has books.' }), false],
+      ['a 502', new ApiError(502, '<html></html>'), true],
+      ['a 422', new ApiError(422, '[]', { detail: [] }), false],
+    ])('reloads the inmate after %s only if the list may be wrong', async (_, error, reloads) => {
+      const queryClient = testQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      vi.mocked(api.updateRequest).mockRejectedValue(error);
+
+      await render(
+        <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByText(/^Error:/)).toBeInTheDocument();
+      if (reloads) {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inmates', 'Texas', 12345] });
+      } else {
+        expect(invalidateSpy).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe('useValidateRequestUpdate', () => {
+    it('validates the edit by the request code without invalidating anything', async () => {
+      const queryClient = testQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const warnings = { postmarkdate: 'Another request was filled recently' };
+      vi.mocked(api.validateRequestUpdate).mockResolvedValue(warnings);
+      const data: RequestUpdate = { date_postmarked: '2024-12-19', action: 'Filled' };
+
+      await render(<ValidateRequestUpdateTest code="TEX-12345-1" data={data} />, {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        ),
+      });
+      await page.getByRole('button', { name: 'Mutate' }).click();
+
+      await expect.element(page.getByTestId('result')).toHaveTextContent(JSON.stringify(warnings));
+      expect(api.validateRequestUpdate).toHaveBeenCalledWith('TEX-12345-1', data);
       expect(invalidateSpy).not.toHaveBeenCalled();
     });
   });

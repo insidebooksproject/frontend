@@ -15,10 +15,10 @@ export interface RequestCreate {
   action: Action;
 }
 
+/** A request's correction: `date_processed` is when it was recorded, so it stays. */
 export interface RequestUpdate {
-  date_processed?: string;
-  date_postmarked?: string;
-  action?: Action;
+  date_postmarked: string;
+  action: Action;
 }
 
 export interface InmateWarnings {

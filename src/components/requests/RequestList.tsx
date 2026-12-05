@@ -16,6 +16,7 @@ import { useDeleteRequest, printRequestLabel } from '@/hooks';
 import type { Request, Jurisdiction } from '@/types';
 import { LABEL_DOWNLOAD_OPERATION } from '@/lib/api/requests';
 import { reportUnexpectedError } from '@/lib/errorReporting';
+import { RequestEditDialog } from './RequestEditDialog';
 
 /** Toast body offering the label PDF when the print server can't print it. */
 export function LabelPdfNotice({
@@ -47,6 +48,8 @@ interface RequestListProps {
   inmateId: number;
   children?: React.ReactNode;
   focusRequestIndex?: number | null;
+  /** The Print Label button of `focusRequestIndex` has been focused. */
+  onRequestFocused?: () => void;
   onPrintLabel?: () => void;
 }
 
@@ -56,6 +59,7 @@ export function RequestList({
   inmateId,
   children,
   focusRequestIndex,
+  onRequestFocused,
   onPrintLabel,
 }: RequestListProps) {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -69,27 +73,32 @@ export function RequestList({
       new Date(a.date_postmarked + 'T00:00:00').getTime()
   );
 
-  // Focus print button when a new request is created
+  // Focus print button when a new request is created. Focusing it consumes
+  // the request (onRequestFocused), so a later reload of the list (an edit, a
+  // delete) doesn't pull the focus back to it, where Enter would reprint.
   useEffect(() => {
     if (focusRequestIndex !== null && focusRequestIndex !== undefined) {
       // Retry mechanism to wait for DOM to update after query refetch
       let attempts = 0;
       const maxAttempts = 10;
+      let timer: ReturnType<typeof setTimeout>;
 
       const tryFocus = () => {
         const button = printButtonRefs.current.get(focusRequestIndex);
         if (button) {
           button.focus();
+          onRequestFocused?.();
         } else if (attempts < maxAttempts) {
           attempts++;
-          setTimeout(tryFocus, 100);
+          timer = setTimeout(tryFocus, 100);
         }
       };
 
       // Start trying after a small initial delay
-      setTimeout(tryFocus, 100);
+      timer = setTimeout(tryFocus, 100);
+      return () => clearTimeout(timer);
     }
-  }, [focusRequestIndex, requests]);
+  }, [focusRequestIndex, requests, onRequestFocused]);
 
   const handleDeleteClick = (code: string) => {
     setRequestToDelete(code);
@@ -150,12 +159,13 @@ export function RequestList({
                   <th className="py-2 font-semibold">Action</th>
                   <th className="w-10" />
                   <th className="w-10" />
+                  <th className="w-10" />
                 </tr>
               </thead>
               <tbody>
                 {sortedRequests.map((request) => (
                   <tr
-                    key={request.index}
+                    key={request.code}
                     className="group border-b last:border-b-0 hover:bg-muted/50"
                     title={`Processed ${request.date_processed}`}
                   >
@@ -179,6 +189,14 @@ export function RequestList({
                           <Printer className="h-4 w-4" />
                         </Button>
                       )}
+                    </td>
+                    <td className="py-1.5">
+                      <RequestEditDialog
+                        request={request}
+                        jurisdiction={jurisdiction}
+                        inmateId={inmateId}
+                        printButton={() => printButtonRefs.current.get(request.index)}
+                      />
                     </td>
                     <td className="py-1.5">
                       <Button
