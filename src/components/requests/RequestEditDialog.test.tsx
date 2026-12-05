@@ -769,16 +769,17 @@ describe('RequestEditDialog', () => {
     await day('15th').click();
 
     // Tossed again, the processed day bounds it once more.
+    const afterProcessed = page.getByText(
+      "The postmark date can't be after the day the request was processed, 2026-01-14."
+    );
     await page.getByRole('radio', { name: 'Tossed' }).click();
     await saveButton().click();
-    await expect
-      .element(
-        page.getByText(
-          "The postmark date can't be after the day the request was processed, 2026-01-14."
-        )
-      )
-      .toBeInTheDocument();
+    await expect.element(afterProcessed).toBeInTheDocument();
     expect(writes()).toEqual([]);
+
+    // Filled once more, the day is good again: the message goes.
+    await page.getByRole('radio', { name: 'Filled' }).click();
+    await expect.element(afterProcessed).not.toBeInTheDocument();
   });
 
   it('picks a day by keyboard without saving, and returns focus to Edit on Escape', async () => {

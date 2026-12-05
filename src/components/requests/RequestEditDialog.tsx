@@ -454,7 +454,12 @@ function RequestEditForm({
                 name={`${id}-action`}
                 value={option}
                 checked={action === option}
-                onChange={() => setAction(option)}
+                onChange={() => {
+                  // The date's limit depends on the action: a message about
+                  // the old one may no longer hold, and Save checks again.
+                  setAction(option);
+                  setDateError(null);
+                }}
                 className="h-4 w-4"
               />
               <Label htmlFor={`${id}-action-${option}`} className="font-normal">
