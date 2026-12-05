@@ -454,6 +454,62 @@ describe('RequestList', () => {
     expect(deleteRequest).toHaveBeenCalledWith(B.code, 2);
   });
 
+  describe('a delete answered after its list went away (another inmate)', () => {
+    const other: Request = { ...mockRequests[0], code: 'TEX-67890-1' };
+
+    /** Confirm A's delete, answered by `settle` once the list was replaced. */
+    async function deleteThenMoveOn(settle: () => void) {
+      const client = createTestQueryClient();
+      function List({ inmate, shown }: { inmate: string; shown: Request[] }) {
+        return (
+          <QueryClientProvider client={client}>
+            <RequestList key={inmate} requests={shown} jurisdiction="Texas" inmateId={12345} />
+          </QueryClientProvider>
+        );
+      }
+      const screen = await render(<List inmate="12345" shown={[mockRequests[0]]} />);
+      await page.getByRole('button', { name: /delete request/i }).click();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.element(page.getByRole('button', { name: 'Deleting...' })).toBeInTheDocument();
+      await screen.rerender(<List inmate="67890" shown={[other]} />);
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      settle();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    let finish: (error?: unknown) => void;
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')], 1));
+      vi.mocked(deleteRequest).mockReturnValue(
+        new Promise<void>((resolve, reject) => {
+          finish = (error) => (error === undefined ? resolve() : reject(error));
+        })
+      );
+    });
+
+    afterEach(() => {
+      vi.mocked(console.error).mockRestore();
+    });
+
+    it("says a refusal in a toast and doesn't reload the books or open a dialog", async () => {
+      const detail = "The package's books changed since they were shown; check them and try again.";
+      await deleteThenMoveOn(() => finish(new ApiError(409, detail, { detail })));
+
+      expect(getPackage).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(detail);
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('says a success in a toast, and opens no dialog', async () => {
+      await deleteThenMoveOn(() => finish());
+
+      expect(toast.success).toHaveBeenCalledWith('Request and its 1 book deleted');
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+
   describe('while the delete is in flight', () => {
     const dismissals: [string, () => Promise<unknown>][] = [
       ['Escape', () => userEvent.keyboard('{Escape}')],

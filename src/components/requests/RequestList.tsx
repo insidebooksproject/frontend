@@ -129,6 +129,9 @@ export function RequestList({
   // The request the confirmation is for, set as it opens: books are only
   // ever loaded for it.
   const deleteFor = useRef<string | null>(null);
+  // Counts the confirmation's openings; it moves on when the confirmation is
+  // cleared or the list goes away, so a DELETE's late answer can tell.
+  const deleteOpening = useRef(0);
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -201,6 +204,7 @@ export function RequestList({
   const handleDeleteClick = (request: Request) => {
     if (deleting.current) return;
     deleteRequestMutation.reset();
+    deleteOpening.current++;
     deleteFor.current = request.code;
     setRequestToDelete(request.code);
     deleteDialogShown.current = true;
@@ -226,6 +230,7 @@ export function RequestList({
   useEffect(() => {
     if (requestToDelete === null || deleteRowShown || deleteInFlight) return;
     deleteLoad.current++;
+    deleteOpening.current++;
     deleteFor.current = null;
     deleteDialogShown.current = false;
     setDeleteDialogOpen(false);
@@ -233,6 +238,15 @@ export function RequestList({
     setDeleteContents({ status: 'loading' });
     resetDeleteMutation();
   }, [requestToDelete, deleteRowShown, deleteInFlight, resetDeleteMutation]);
+
+  // The list going away (another inmate) ends the confirmation too.
+  useEffect(
+    () => () => {
+      deleteOpening.current++;
+      deleteFor.current = null;
+    },
+    []
+  );
   const contents = contentsFor(deleteContents, requestToDelete);
   const books = contents.status === 'loaded' ? contents.items : [];
   const registeredBooks = books.filter((item) => item.registered_at);
@@ -247,22 +261,21 @@ export function RequestList({
     if (!deleteDialogShown.current || !deleteRowShown || deleting.current) return;
     if (requestToDelete === null || contents.status === 'loading') return;
 
+    // The opening that sends it: its answer acts on the dialog only while
+    // the dialog is still that opening's (not once the list is gone).
+    const opening = deleteOpening.current;
+    const code = requestToDelete;
+    const deletedText =
+      books.length > 0 ? `Request and its ${booksText(books.length)} deleted` : 'Request deleted';
     deleting.current = true;
     setDeleteInFlight(true);
     try {
       await deleteRequestMutation.mutateAsync({
-        code: requestToDelete,
+        code,
         // Sent even with no books shown, so one added since is refused as
         // a change to what was shown, not as books to delete first.
         contentsRevision: contents.status === 'loaded' ? contents.revision : undefined,
       });
-      deleting.current = false;
-      setDeleteInFlight(false);
-      closeDeleteDialog();
-      setRequestToDelete(null);
-      toast.success(
-        books.length > 0 ? `Request and its ${booksText(books.length)} deleted` : 'Request deleted'
-      );
     } catch (error) {
       deleting.current = false;
       setDeleteInFlight(false);
@@ -271,12 +284,22 @@ export function RequestList({
         // Deleted elsewhere first: nothing left to confirm. The list reloads
         // without it (useDeleteRequest).
         toast.error(REQUEST_DELETED_MESSAGE);
-        closeDeleteDialog();
-        return;
+        if (deleteOpening.current === opening) closeDeleteDialog();
+      } else if (deleteOpening.current !== opening) {
+        // No dialog left to say it in.
+        toast.error(deleteErrorMessage(error));
+      } else if (error instanceof ApiError && error.status === 409) {
+        // The dialog stays open with the reason; show the current books again.
+        loadDeleteContents(code);
       }
-      // The dialog stays open with the reason; show the current books again.
-      if (error instanceof ApiError && error.status === 409) loadDeleteContents(requestToDelete);
+      return;
     }
+    deleting.current = false;
+    setDeleteInFlight(false);
+    toast.success(deletedText);
+    if (deleteOpening.current !== opening) return;
+    closeDeleteDialog();
+    setRequestToDelete(null);
   };
 
   const handlePrint = async (code: string) => {
