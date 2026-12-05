@@ -600,7 +600,8 @@ describe('useRequests', () => {
       ['no answer', new TypeError('NetworkError when attempting to fetch resource.'), true],
       ['a 404', new ApiError(404, 'Request not found.', { detail: 'Request not found.' }), true],
       ['a 409', new ApiError(409, 'Request has books.', { detail: 'Request has books.' }), false],
-      ['a 502', new ApiError(502, '<html></html>'), false],
+      ['a 502', new ApiError(502, '<html></html>'), true],
+      ['a 422', new ApiError(422, '[]', { detail: [] }), false],
     ])('reloads the inmate after %s only if the list may be wrong', async (_, error, reloads) => {
       const queryClient = testQueryClient();
       const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');

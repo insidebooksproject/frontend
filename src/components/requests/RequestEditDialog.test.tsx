@@ -568,18 +568,21 @@ describe('RequestEditDialog', () => {
       vi.mocked(console.error).mockRestore();
     });
 
-    it("shows a generic message for a 502's error page, not the page", async () => {
+    it("says a save answered by a 502 couldn't be confirmed, and reloads the list", async () => {
+      // The backend saved it, but the proxy lost the answer.
+      const saved: Request = { ...filled, action: 'Tossed' };
       await tossFilled(
         () =>
           new Response('<html><body><h1>502 Bad Gateway</h1></body></html>', {
             status: 502,
             headers: { 'Content-Type': 'text/html' },
-          })
+          }),
+        [saved]
       );
 
-      await expect.element(page.getByRole('dialog').getByText(GENERIC)).toBeInTheDocument();
+      await expect.element(page.getByRole('dialog').getByText(UNCONFIRMED)).toBeInTheDocument();
       await expect.element(page.getByText(/Bad Gateway/)).not.toBeInTheDocument();
-      expect(loads).toBe(1);
+      await expect.poll(() => loads).toBe(2);
     });
 
     it("shows a generic message for a 422's field errors, not their JSON", async () => {

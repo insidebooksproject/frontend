@@ -16,8 +16,13 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { useServerTimeZone, useUpdateRequest, useValidateRequestUpdate } from '@/hooks';
-import { ApiError, refusalReason } from '@/lib/api/client';
+import {
+  editMayHaveSaved,
+  useServerTimeZone,
+  useUpdateRequest,
+  useValidateRequestUpdate,
+} from '@/hooks';
+import { refusalReason } from '@/lib/api/client';
 import { calendarDate, todayDateInTimeZone, todayInTimeZone } from '@/lib/serverDate';
 import type {
   Action,
@@ -260,10 +265,11 @@ function RequestEditForm({
       if (signal.aborted) return;
       // Unexpected failures (5xx) are reported by the query client; a
       // refusal is the volunteer's to read, so the dialog stays open on it.
-      // Without an answer the edit may have been saved: the list reloads
-      // (useUpdateRequest) and the volunteer checks it before trying again.
+      // Without an answer, or with a 5xx, the edit may have been saved: the
+      // list reloads (useUpdateRequest) and the volunteer checks it before
+      // trying again.
       console.error('Failed to update request:', err);
-      setError(err instanceof ApiError ? errorMessage(err) : SAVE_UNCONFIRMED_MESSAGE);
+      setError(editMayHaveSaved(err) ? SAVE_UNCONFIRMED_MESSAGE : errorMessage(err));
     }
   };
 

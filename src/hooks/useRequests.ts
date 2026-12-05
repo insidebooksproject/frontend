@@ -32,6 +32,16 @@ export function useCreateRequest(jurisdiction: Jurisdiction, inmateId: number) {
 }
 
 /**
+ * Whether a failed request edit may still have been saved: there was no
+ * answer (a network failure, an unreadable body), or a 5xx, which may come
+ * from a proxy after the backend wrote (a 502 when the answer was lost).
+ * Only a 4xx is a clean refusal.
+ */
+export function editMayHaveSaved(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status >= 500;
+}
+
+/**
  * Correct a request in place. The saved request replaces its row in the
  * cached inmate (`useInmate`'s query) at once, so the list shows the edit
  * (and, for a request now Filled, its Print Label button) when the edit
@@ -65,11 +75,11 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
       );
       void queryClient.invalidateQueries({ queryKey: inmateKey });
     },
-    // Without an answer (a network failure, an unreadable body) the edit may
-    // have been saved, and a 404 means the request was deleted elsewhere:
-    // either way the list may be wrong, so reload it to show the truth.
+    // The edit may have been saved (`editMayHaveSaved`), or a 404 means the
+    // request was deleted elsewhere: either way the list may be wrong, so
+    // reload it to show the truth.
     onError: (error) => {
-      if (!(error instanceof ApiError) || error.status === 404) {
+      if (editMayHaveSaved(error) || (error instanceof ApiError && error.status === 404)) {
         void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
       }
     },
