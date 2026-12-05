@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-react';
 import { page, userEvent } from 'vitest/browser';
-import { onlineManager, useQuery } from '@tanstack/react-query';
-import { QueryWrapper } from '@/test/utils';
+import { onlineManager, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryWrapper, createTestQueryClient } from '@/test/utils';
 import { toast } from 'sonner';
 import { RequestList, LabelPdfNotice } from './RequestList';
 import { printRequestLabel } from '@/hooks';
@@ -329,6 +329,94 @@ describe('RequestList', () => {
     await expect
       .element(page.getByRole('button', { name: 'Delete request and 1 book' }))
       .toBeDisabled();
+  });
+
+  describe("one request's delete and another's confirmation", () => {
+    const [A, , B] = mockRequests; // postmarked 2024-12-20 and 2024-12-18
+    const detail = "The package's books changed since they were shown; check them and try again.";
+
+    /** The list, re-rendered with other requests on one query client. */
+    async function renderLists(requests: Request[]) {
+      const client = createTestQueryClient();
+      function List({ shown }: { shown: Request[] }) {
+        return (
+          <QueryClientProvider client={client}>
+            <RequestList requests={shown} jurisdiction="Texas" inmateId={12345} />
+          </QueryClientProvider>
+        );
+      }
+      const screen = await render(<List shown={requests} />);
+      return (shown: Request[]) => screen.rerender(<List shown={shown} />);
+    }
+
+    /** A row's Delete button, found even behind an open dialog. */
+    function rowDelete(postmark: string): HTMLButtonElement {
+      const row = [...document.querySelectorAll('tr')].find((tr) =>
+        tr.textContent?.includes(postmark)
+      );
+      return row!.querySelector<HTMLButtonElement>('button[aria-label="Delete request"]')!;
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.mocked(console.error).mockRestore();
+    });
+
+    it("never shows A's books for B, nor sends B's code with A's revision", async () => {
+      let refuseA: (error: unknown) => void = () => {};
+      vi.mocked(deleteRequest).mockImplementation((code) =>
+        code === A.code
+          ? new Promise<void>((_, reject) => {
+              refuseA = reject;
+            })
+          : Promise.resolve()
+      );
+      let answerReloadOfA: (pkg: Package) => void = () => {};
+      let loadsOfA = 0;
+      vi.mocked(getPackage).mockImplementation((code) => {
+        if (code !== A.code) return Promise.resolve(packageWith([book(3, 'Moby Dick')], 2));
+        loadsOfA += 1;
+        if (loadsOfA === 1) return Promise.resolve(packageWith([book(1, 'Dune')], 1));
+        return new Promise<Package>((resolve) => {
+          answerReloadOfA = resolve;
+        });
+      });
+      const showList = await renderLists([A, B]);
+      rowDelete('2024-12-20').click();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.element(page.getByRole('button', { name: 'Deleting...' })).toBeInTheDocument();
+
+      // A stale inmate answer without A, while its DELETE is in flight.
+      await showList([B]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // A's confirmation is held, and B's delete can't be opened.
+      await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+      expect(rowDelete('2024-12-18').disabled).toBe(true);
+      rowDelete('2024-12-18').click();
+
+      // A's DELETE is refused late (a book was added there), and the reload
+      // of A's books answers after it.
+      refuseA(new ApiError(409, detail, { detail }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      answerReloadOfA(packageWith([book(1, 'Dune'), book(2, 'Emma')], 2));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await page.getByText(/Dune|Emma/).query()).toBeNull();
+
+      // B's own confirmation shows B's books and sends B's revision.
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      rowDelete('2024-12-18').click();
+      await expect.element(page.getByText('“Moby Dick” by Some Author')).toBeInTheDocument();
+      expect(await page.getByText(/Dune|Emma/).query()).toBeNull();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(2);
+      expect(vi.mocked(deleteRequest).mock.calls).toEqual([
+        [A.code, 1],
+        [B.code, 2],
+      ]);
+    });
   });
 
   describe('while the delete is in flight', () => {

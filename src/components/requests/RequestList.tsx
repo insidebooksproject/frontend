@@ -115,6 +115,10 @@ export function RequestList({
   // can't be dismissed (Escape, outside click, Cancel, the X) nor submitted
   // again. A ref, so a press right after the first sees it before a render.
   const deleting = useRef(false);
+  // The same as state, for rendering and for the cleanup effect below: no
+  // other request's delete can be opened, and the confirmation's state is
+  // kept, until the DELETE has answered.
+  const [deleteInFlight, setDeleteInFlight] = useState(false);
   const deleteRequestMutation = useDeleteRequest(jurisdiction, inmateId);
   const printButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -183,6 +187,7 @@ export function RequestList({
   };
 
   const handleDeleteClick = (request: Request) => {
+    if (deleting.current) return;
     deleteRequestMutation.reset();
     setRequestToDelete(request.code);
     deleteDialogShown.current = true;
@@ -203,16 +208,17 @@ export function RequestList({
   const { reset: resetDeleteMutation } = deleteRequestMutation;
 
   // And its state goes too, with any books load still to come: a later
-  // (stale) list showing the request again must not reopen the dialog.
+  // (stale) list showing the request again must not reopen the dialog. Not
+  // while its DELETE is in flight: the answer still belongs to it.
   useEffect(() => {
-    if (requestToDelete === null || deleteRowShown) return;
+    if (requestToDelete === null || deleteRowShown || deleteInFlight) return;
     deleteLoad.current++;
     deleteDialogShown.current = false;
     setDeleteDialogOpen(false);
     setRequestToDelete(null);
     setDeleteContents({ status: 'loading' });
     resetDeleteMutation();
-  }, [requestToDelete, deleteRowShown, resetDeleteMutation]);
+  }, [requestToDelete, deleteRowShown, deleteInFlight, resetDeleteMutation]);
   const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
   const registeredBooks = books.filter((item) => item.registered_at);
 
@@ -227,6 +233,7 @@ export function RequestList({
     if (requestToDelete === null || deleteContents.status === 'loading') return;
 
     deleting.current = true;
+    setDeleteInFlight(true);
     try {
       await deleteRequestMutation.mutateAsync({
         code: requestToDelete,
@@ -235,6 +242,7 @@ export function RequestList({
         contentsRevision: deleteContents.status === 'loaded' ? deleteContents.revision : undefined,
       });
       deleting.current = false;
+      setDeleteInFlight(false);
       closeDeleteDialog();
       setRequestToDelete(null);
       toast.success(
@@ -242,6 +250,7 @@ export function RequestList({
       );
     } catch (error) {
       deleting.current = false;
+      setDeleteInFlight(false);
       console.error('Failed to delete request:', error);
       if (isNotFound(error)) {
         // Deleted elsewhere first: nothing left to confirm. The list reloads
@@ -339,7 +348,7 @@ export function RequestList({
                         variant="outline"
                         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                         onClick={() => handleDeleteClick(request)}
-                        disabled={deleteRequestMutation.isPending}
+                        disabled={deleteInFlight}
                         aria-label="Delete request"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -358,7 +367,7 @@ export function RequestList({
       </Panel>
 
       <Dialog
-        open={deleteDialogOpen && deleteRowShown}
+        open={deleteDialogOpen && (deleteRowShown || deleteInFlight)}
         onOpenChange={(next) => {
           if (!next) closeDeleteDialog();
         }}
@@ -386,7 +395,7 @@ export function RequestList({
                   size="sm"
                   variant="outline"
                   onClick={() => requestToDelete !== null && loadDeleteContents(requestToDelete)}
-                  disabled={deleteRequestMutation.isPending}
+                  disabled={deleteInFlight}
                 >
                   Retry
                 </Button>
@@ -424,23 +433,17 @@ export function RequestList({
           )}
 
           <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={closeDeleteDialog}
-              disabled={deleteRequestMutation.isPending}
-            >
+            <Button variant="outline" onClick={closeDeleteDialog} disabled={deleteInFlight}>
               Cancel
             </Button>
             <Button
               variant="destructive"
               onClick={handleConfirmDelete}
               disabled={
-                deleteRequestMutation.isPending ||
-                deleteContents.status === 'loading' ||
-                registeredBooks.length > 0
+                deleteInFlight || deleteContents.status === 'loading' || registeredBooks.length > 0
               }
             >
-              {deleteRequestMutation.isPending
+              {deleteInFlight
                 ? 'Deleting...'
                 : books.length > 0
                   ? `Delete request and ${booksText(books.length)}`
