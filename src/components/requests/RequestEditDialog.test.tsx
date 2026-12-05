@@ -194,6 +194,28 @@ describe('RequestEditDialog', () => {
     ]);
   });
 
+  it('sends the stored postmark text back untouched when only the action changes', async () => {
+    // Read as a Date, year 99 becomes 1999.
+    const old: Request = { ...filled, date_postmarked: '0099-01-15' };
+    route = (method, _path, body) => {
+      if (method === 'PUT') return { status: 200, body: { ...old, ...(body as object) } };
+    };
+    await renderList([old]);
+    await openEdit('0099-01-15');
+
+    await page.getByRole('radio', { name: 'Tossed' }).click();
+    await saveButton().click();
+
+    await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+    expect(writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/requests/TEX-12345-1',
+        body: { date_postmarked: '0099-01-15', action: 'Tossed' },
+      },
+    ]);
+  });
+
   it('shows the warnings for a request made filled, and goes back or saves anyway', async () => {
     route = (method, path, body) => {
       if (method === 'POST' && path === '/api/requests/TEX-12345-2/validate') {

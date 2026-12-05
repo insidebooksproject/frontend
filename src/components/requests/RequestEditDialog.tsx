@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/dialog';
 import { useServerTimeZone, useUpdateRequest, useValidateRequestUpdate } from '@/hooks';
 import { ApiError, refusalReason } from '@/lib/api/client';
-import { calendarDate, isAfterToday, todayDateInTimeZone } from '@/lib/serverDate';
+import { calendarDate, todayDateInTimeZone, todayInTimeZone } from '@/lib/serverDate';
 import type {
   Action,
   Jurisdiction,
@@ -129,7 +129,10 @@ function RequestEditForm({
   // The request as it was when the dialog opened: Save stays off until
   // something differs from it, even if the list reloads meanwhile.
   const [original] = useState(request);
-  const [date, setDate] = useState(() => calendarDate(original.date_postmarked));
+  // The day picked in the calendar, if any. Until one is, the postmark is the
+  // request's own text, sent back verbatim by an edit of the action alone: a
+  // round trip through a Date could change an unusual stored value.
+  const [picked, setPicked] = useState<Date | null>(null);
   const [action, setAction] = useState<Action>(original.action);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [dateError, setDateError] = useState<string | null>(null);
@@ -151,7 +154,11 @@ function RequestEditForm({
   const validateMutation = useValidateRequestUpdate(jurisdiction, inmateId);
   const isPending = updateMutation.isPending || validateMutation.isPending;
 
-  const update: RequestUpdate = { date_postmarked: format(date, 'yyyy-MM-dd'), action };
+  const update: RequestUpdate = {
+    date_postmarked: picked ? format(picked, 'yyyy-MM-dd') : original.date_postmarked,
+    action,
+  };
+  const calendarDay = picked ?? calendarDate(original.date_postmarked);
   const changed =
     update.date_postmarked !== original.date_postmarked || update.action !== original.action;
 
@@ -159,7 +166,7 @@ function RequestEditForm({
   // when saved (the server's zone arrived after it was picked, or the request
   // was recorded with one before this check existed), so every save checks.
   const refuseFuturePostmark = () => {
-    if (!isAfterToday(date, timeZone)) return false;
+    if (update.date_postmarked <= todayInTimeZone(timeZone)) return false;
     setDateError(FUTURE_POSTMARK_MESSAGE);
     return true;
   };
@@ -293,13 +300,13 @@ function RequestEditForm({
                 button, so the Enter that picked it can't also save. */}
             <Calendar
               mode="single"
-              selected={date}
-              defaultMonth={date}
-              onSelect={(picked) => {
+              selected={calendarDay}
+              defaultMonth={calendarDay}
+              onSelect={(day) => {
                 setCalendarOpen(false);
-                if (!picked) return;
+                if (!day) return;
                 setDateError(null);
-                setDate(picked);
+                setPicked(day);
               }}
               today={today}
               disabled={{ after: today }}
