@@ -436,17 +436,38 @@ describe('RequestList', () => {
     });
   });
 
-  it("shows the server's reason when the delete is refused", async () => {
-    vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')]));
+  it("shows the server's reason when the delete is refused, and the books as they are now", async () => {
+    // A book was added at another station after the dialog loaded.
+    vi.mocked(getPackage)
+      .mockResolvedValueOnce(packageWith([book(1, 'Dune')], 1))
+      .mockResolvedValueOnce(packageWith([book(1, 'Dune'), book(2, 'Emma')], 2));
     const detail = "The package's books changed since they were shown; check them and try again.";
-    vi.mocked(deleteRequest).mockRejectedValue(new ApiError(409, detail, { detail }));
-    await openDeleteDialog();
+    vi.mocked(deleteRequest)
+      .mockRejectedValueOnce(new ApiError(409, detail, { detail }))
+      .mockResolvedValueOnce(undefined);
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await openDeleteDialog();
 
-    await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
 
-    await expect.element(page.getByText(detail)).toBeInTheDocument();
-    // The books are loaded again to show what's there now.
-    await expect.poll(() => vi.mocked(getPackage).mock.calls.length).toBe(2);
+      await expect.element(page.getByText(detail)).toBeInTheDocument();
+      // The books are loaded again to show what's there now.
+      await expect.element(page.getByText('“Emma” by Some Author')).toBeInTheDocument();
+      const confirm = page.getByRole('button', { name: 'Delete request and 2 books' });
+      await expect.element(confirm).toBeEnabled();
+      await confirm.click();
+
+      await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(2);
+      expect(vi.mocked(deleteRequest).mock.calls).toEqual([
+        ['TEX-12345-1', 1],
+        ['TEX-12345-1', 2],
+      ]);
+      await expect.poll(() => vi.mocked(toast.success).mock.calls.length).toBe(1);
+      expect(toast.success).toHaveBeenCalledWith('Request and its 2 books deleted');
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 
   describe('when the delete fails without a refusal', () => {
