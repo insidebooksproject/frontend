@@ -23,7 +23,10 @@ export default defineConfig({
   test: {
     browser: {
       enabled: true,
-      provider: playwright(),
+      // A zone west of UTC, whatever the machine's (CI runs in UTC): a
+      // yyyy-MM-dd date read as UTC midnight is the day before there, so
+      // date bugs that UTC hides fail here.
+      provider: playwright({ contextOptions: { timezoneId: 'America/Chicago' } }),
       headless: true,
       instances: [
         { browser: 'firefox' },
