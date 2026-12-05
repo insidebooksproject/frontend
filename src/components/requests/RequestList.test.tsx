@@ -434,6 +434,24 @@ describe('RequestList', () => {
       expect(deleteRequest).not.toHaveBeenCalled();
       expect(toast.success).not.toHaveBeenCalled();
     });
+
+    it('shows a 404 only in its toast, not in the closing dialog', async () => {
+      vi.mocked(deleteRequest).mockRejectedValue(
+        new ApiError(404, 'Request not found.', { detail: 'Request not found.' })
+      );
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await openDeleteDialog();
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+        await expect.poll(() => vi.mocked(toast.error).mock.calls.length).toBe(1);
+        const closing = document.querySelector("[data-slot='dialog-content']");
+        expect(closing?.getAttribute('data-state')).toBe('closed');
+        expect(closing?.textContent).not.toContain('Request not found.');
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
   });
 
   it("shows the server's reason when the delete is refused, and the books as they are now", async () => {

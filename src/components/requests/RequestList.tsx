@@ -52,6 +52,10 @@ function deleteErrorMessage(error: unknown): string {
   return refusalReason(error) ?? DELETE_FAILED_MESSAGE;
 }
 
+function isNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
 function booksText(count: number): string {
   return count === 1 ? '1 book' : `${count} books`;
 }
@@ -239,7 +243,7 @@ export function RequestList({
     } catch (error) {
       deleting.current = false;
       console.error('Failed to delete request:', error);
-      if (error instanceof ApiError && error.status === 404) {
+      if (isNotFound(error)) {
         // Deleted elsewhere first: nothing left to confirm. The list reloads
         // without it (useDeleteRequest).
         toast.error(REQUEST_DELETED_MESSAGE);
@@ -412,7 +416,8 @@ export function RequestList({
             </Alert>
           )}
 
-          {deleteRequestMutation.isError && (
+          {/* A 404 closes the dialog and says so in a toast (handleConfirmDelete). */}
+          {deleteRequestMutation.isError && !isNotFound(deleteRequestMutation.error) && (
             <Alert variant="destructive">
               <AlertDescription>{deleteErrorMessage(deleteRequestMutation.error)}</AlertDescription>
             </Alert>
