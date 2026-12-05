@@ -90,6 +90,18 @@ describe('API Client', () => {
     });
   });
 
+  describe('a deadline', () => {
+    it('is given to a call only when asked for', async () => {
+      mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+
+      await apiDelete('/test/1', 'api.test.delete');
+      await apiDelete('/test/1', 'api.test.delete', { timeoutMs: 1000 });
+
+      expect(mockFetch.mock.calls[0][1]).not.toHaveProperty('signal');
+      expect(mockFetch.mock.calls[1][1].signal).toBeInstanceOf(AbortSignal);
+    });
+  });
+
   describe('apiDelete', () => {
     it('should handle 204 No Content response', async () => {
       mockFetch.mockResolvedValue(

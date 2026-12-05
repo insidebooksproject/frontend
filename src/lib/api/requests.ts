@@ -14,6 +14,7 @@ import {
   apiRequestInfo,
   ApiError,
   API_BASE_URL,
+  WRITE_DEADLINE_MS,
 } from './client';
 
 export async function createRequest(
@@ -34,7 +35,9 @@ export async function createRequest(
  * a request whose package has books.
  */
 export async function updateRequest(code: string, data: RequestUpdate): Promise<Request> {
-  return apiPut<Request>(`/requests/${encodeURIComponent(code)}`, data, 'api.requests.update');
+  return apiPut<Request>(`/requests/${encodeURIComponent(code)}`, data, 'api.requests.update', {
+    timeoutMs: WRITE_DEADLINE_MS,
+  });
 }
 
 /**
@@ -48,7 +51,8 @@ export async function validateRequestUpdate(
   return apiPost<RequestValidationWarnings>(
     `/requests/${encodeURIComponent(code)}/validate`,
     data,
-    'api.requests.update.validate'
+    'api.requests.update.validate',
+    { timeoutMs: WRITE_DEADLINE_MS }
   );
 }
 
@@ -59,7 +63,9 @@ export async function validateRequestUpdate(
  */
 export async function deleteRequest(code: string, contentsRevision?: number): Promise<void> {
   const query = contentsRevision === undefined ? '' : `?contents_revision=${contentsRevision}`;
-  return apiDelete<void>(`/requests/${encodeURIComponent(code)}${query}`, 'api.requests.delete');
+  return apiDelete<void>(`/requests/${encodeURIComponent(code)}${query}`, 'api.requests.delete', {
+    timeoutMs: WRITE_DEADLINE_MS,
+  });
 }
 
 /** The operation name a label download's errors are reported under. */

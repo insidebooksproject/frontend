@@ -33,8 +33,8 @@ export function useCreateRequest(jurisdiction: Jurisdiction, inmateId: number) {
 
 /**
  * Whether a failed write to a request (an edit, a delete) may still have
- * been done: there was no answer (a network failure, an unreadable body),
- * or a 5xx, which may come from a proxy after the backend wrote (a 502 when
+ * been done: there was no answer (a network failure, none before the call's
+ * deadline, an unreadable body), or a 5xx, which may come from a proxy after the backend wrote (a 502 when
  * the answer was lost). Only a 4xx is a clean refusal.
  */
 export function writeMayHaveLanded(error: unknown): boolean {
