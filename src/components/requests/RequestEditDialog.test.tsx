@@ -525,6 +525,7 @@ describe('RequestEditDialog', () => {
 
   describe('a failed save', () => {
     const GENERIC = 'The request could not be saved. Try again.';
+    const DELETED = 'This request was deleted, probably at another station.';
     const UNCONFIRMED =
       "The save couldn't be confirmed. Check the request in the list before trying again.";
     let loads: number;
@@ -592,6 +593,7 @@ describe('RequestEditDialog', () => {
       await expect.element(page.getByRole('dialog').getByText(GENERIC)).toBeInTheDocument();
       await expect.element(page.getByText(/YYYY-MM-DD/)).not.toBeInTheDocument();
       expect(loads).toBe(1);
+      expect(toast.error).not.toHaveBeenCalled();
     });
 
     it("says a save without an answer couldn't be confirmed, and reloads the list", async () => {
@@ -655,10 +657,13 @@ describe('RequestEditDialog', () => {
     it('reloads the list when the request was deleted elsewhere', async () => {
       await tossFilled(() => ({ status: 404, body: { detail: 'Request not found.' } }));
 
-      // The reloaded list no longer has the row, so its editor goes too.
+      // The reloaded list no longer has the row, so its editor goes too; a
+      // toast says why.
       await expect.poll(() => loads).toBe(2);
       await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
       await expect.element(page.getByRole('row', { name: /2026-01-10/ })).not.toBeInTheDocument();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(DELETED);
     });
 
     it('reloads the list when the request is gone before the check', async () => {
@@ -671,6 +676,8 @@ describe('RequestEditDialog', () => {
 
       await expect.poll(() => loads).toBe(2);
       expect(writes().map(({ method }) => method)).toEqual(['POST']);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(DELETED);
     });
   });
 

@@ -22,7 +22,7 @@ import {
   useUpdateRequest,
   useValidateRequestUpdate,
 } from '@/hooks';
-import { refusalReason } from '@/lib/api/client';
+import { ApiError, refusalReason } from '@/lib/api/client';
 import { calendarDate, todayDateInTimeZone, todayInTimeZone } from '@/lib/serverDate';
 import type {
   Action,
@@ -57,6 +57,17 @@ const SAVE_FAILED_MESSAGE = 'The request could not be saved. Try again.';
 
 const SAVE_UNCONFIRMED_MESSAGE =
   "The save couldn't be confirmed. Check the request in the list before trying again.";
+
+const DELETED_MESSAGE = 'This request was deleted, probably at another station.';
+
+/**
+ * Say so in a toast when the request is gone (404): the list reloads without
+ * its row (useUpdateRequest, useValidateRequestUpdate), taking this dialog
+ * and its message with it.
+ */
+function announceIfDeleted(error: unknown) {
+  if (error instanceof ApiError && error.status === 404) toast.error(DELETED_MESSAGE);
+}
 
 /**
  * Why a call failed: the server's own reason for a refusal (a 409 when the
@@ -269,6 +280,7 @@ function RequestEditForm({
       // list reloads (useUpdateRequest) and the volunteer checks it before
       // trying again.
       console.error('Failed to update request:', err);
+      announceIfDeleted(err);
       setError(editMayHaveSaved(err) ? SAVE_UNCONFIRMED_MESSAGE : errorMessage(err));
     }
   };
@@ -301,6 +313,7 @@ function RequestEditForm({
         } catch (err) {
           if (signal.aborted) return;
           console.error('Failed to validate request:', err);
+          announceIfDeleted(err);
           setError(errorMessage(err));
           return;
         }
