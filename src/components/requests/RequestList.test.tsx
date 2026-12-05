@@ -477,18 +477,22 @@ describe('RequestList', () => {
 
     // The inmate page's list, from the inmate query a failed delete may
     // reload: the reload gives `reloaded`.
-    async function renderInmate(reloaded: Request[]) {
+    // `later` answers every load after the reload (the "Load again" button).
+    async function renderInmate(reloaded: Request[], later: Request[] = reloaded) {
       loads = 0;
       function InmateRequests() {
-        const { data } = useQuery({
+        const { data, refetch } = useQuery({
           queryKey: ['inmates', 'Texas', 12345],
           queryFn: () => {
             loads += 1;
-            return { requests: loads === 1 ? [mockRequests[0]] : reloaded };
+            return { requests: loads === 1 ? [mockRequests[0]] : loads === 2 ? reloaded : later };
           },
         });
         return data ? (
-          <RequestList requests={data.requests} jurisdiction="Texas" inmateId={12345} />
+          <>
+            <button onClick={() => refetch()}>Load again</button>
+            <RequestList requests={data.requests} jurisdiction="Texas" inmateId={12345} />
+          </>
         ) : null;
       }
       await render(
@@ -554,6 +558,27 @@ describe('RequestList', () => {
       await expect.poll(() => loads).toBe(2);
       await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
       await expect.element(page.getByText(/no requests yet/i)).toBeInTheDocument();
+    });
+
+    it("doesn't reopen by itself when a stale list shows the request again", async () => {
+      vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')]));
+      vi.mocked(deleteRequest).mockRejectedValue(new ApiError(502, '<html>Bad Gateway</html>'));
+      await renderInmate([], [mockRequests[0]]);
+
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.poll(() => loads).toBe(2);
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+      await page.getByRole('button', { name: 'Load again' }).click();
+      await expect.poll(() => loads).toBe(3);
+      await expect.element(page.getByRole('button', { name: /delete request/i })).toBeVisible();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+      // Opened again, it starts afresh: no old error.
+      await page.getByRole('button', { name: /delete request/i }).click();
+      await expect.element(page.getByText('“Dune” by Some Author')).toBeInTheDocument();
+      expect(await page.getByText(/couldn't be confirmed/).query()).toBeNull();
     });
 
     it('closes, says so and reloads when the request was deleted elsewhere', async () => {

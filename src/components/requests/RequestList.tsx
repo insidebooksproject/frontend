@@ -189,6 +189,19 @@ export function RequestList({
   // The list may reload without the request (deleted after all, by an
   // unconfirmed delete or at another station): the dialog goes with its row.
   const deleteRowShown = requests.some((request) => request.code === requestToDelete);
+  const { reset: resetDeleteMutation } = deleteRequestMutation;
+
+  // And its state goes too, with any books load still to come: a later
+  // (stale) list showing the request again must not reopen the dialog.
+  useEffect(() => {
+    if (requestToDelete === null || deleteRowShown) return;
+    deleteLoad.current++;
+    deleteDialogShown.current = false;
+    setDeleteDialogOpen(false);
+    setRequestToDelete(null);
+    setDeleteContents({ status: 'loading' });
+    resetDeleteMutation();
+  }, [requestToDelete, deleteRowShown, resetDeleteMutation]);
   const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
   const registeredBooks = books.filter((item) => item.registered_at);
 
