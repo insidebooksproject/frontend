@@ -543,6 +543,43 @@ describe('useRequests', () => {
       expect(loads).toBe(2);
     });
 
+    it('keeps a load of the inmate begun before the save from overwriting it', async () => {
+      // The volunteer left the inmate's page while its reload was in flight,
+      // then the save answered: the query is inactive, so invalidating it
+      // doesn't refetch it (and so doesn't cancel the old load either).
+      const queryClient = testQueryClient();
+      const key = ['inmates', 'Texas', 12345];
+      const before = { requests: [{ ...updated, date_postmarked: '2024-12-20' }] };
+      let answerLoad = () => {};
+      queryClient.setQueryData(key, before);
+      // Cancelled by the save, so it rejects.
+      queryClient
+        .fetchQuery({
+          queryKey: key,
+          queryFn: () =>
+            new Promise<typeof before>((resolve) => {
+              answerLoad = () => resolve(before);
+            }),
+        })
+        .catch(() => {});
+      vi.mocked(api.updateRequest).mockResolvedValue(updated);
+
+      await render(
+        <UpdateRequestTest jurisdiction="Texas" id={12345} code="TEX-12345-1" data={data} />,
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      await page.getByRole('button', { name: 'Mutate' }).click();
+      await expect.element(page.getByText('Success')).toBeInTheDocument();
+
+      answerLoad();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(queryClient.getQueryData(key)).toEqual({ requests: [updated] });
+    });
+
     it("shows the server's refusal as the error", async () => {
       vi.mocked(api.updateRequest).mockRejectedValue(
         new Error('Request has books recorded; delete them first.')

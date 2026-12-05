@@ -48,9 +48,13 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
     // Offline, react-query would hold the PUT and send it on reconnect, long
     // after the dialog could be gone; sent at once, it fails at once instead.
     networkMode: 'always',
-    onSuccess: (saved) => {
+    onSuccess: async (saved) => {
+      const inmateKey = ['inmates', jurisdiction, inmateId];
+      // A load of the inmate already in flight may have read the request
+      // before the edit: cancelled, it can't overwrite the saved row after.
+      await queryClient.cancelQueries({ queryKey: inmateKey, exact: true });
       queryClient.setQueryData<Inmate>(
-        ['inmates', jurisdiction, inmateId],
+        inmateKey,
         (inmate) =>
           inmate && {
             ...inmate,
@@ -59,7 +63,7 @@ export function useUpdateRequest(jurisdiction: Jurisdiction, inmateId: number) {
             ),
           }
       );
-      void queryClient.invalidateQueries({ queryKey: ['inmates', jurisdiction, inmateId] });
+      void queryClient.invalidateQueries({ queryKey: inmateKey });
     },
     // Without an answer (a network failure, an unreadable body) the edit may
     // have been saved, and a 404 means the request was deleted elsewhere:
