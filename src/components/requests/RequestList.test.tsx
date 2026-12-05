@@ -591,6 +591,25 @@ describe('RequestList', () => {
     expect(await page.getByText('“Dune” by Some Author').query()).toBeNull();
   });
 
+  it('offers to load the books again when they could not be loaded', async () => {
+    vi.mocked(getPackage)
+      .mockRejectedValueOnce(new TypeError('NetworkError when attempting to fetch resource.'))
+      .mockResolvedValueOnce(packageWith([book(1, 'Dune')], 6));
+    vi.mocked(deleteRequest).mockResolvedValue(undefined);
+    await openDeleteDialog();
+
+    await expect
+      .element(page.getByText("The package's books couldn't be loaded.", { exact: false }))
+      .toBeInTheDocument();
+    await page.getByRole('button', { name: 'Retry' }).click();
+
+    await expect.element(page.getByText('“Dune” by Some Author')).toBeInTheDocument();
+    expect(await page.getByText("couldn't be loaded", { exact: false }).query()).toBeNull();
+    await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+    await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(1);
+    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', 6);
+  });
+
   it('deletes a request without books when its package cannot be loaded', async () => {
     vi.mocked(getPackage).mockRejectedValue(new ApiError(409, 'Request was tossed.'));
     vi.mocked(deleteRequest).mockResolvedValue(undefined);
@@ -612,6 +631,7 @@ describe('RequestList', () => {
 
     await page.getByRole('button', { name: /delete request/i }).click();
     await expect.element(page.getByText(/are you sure/i)).toBeInTheDocument();
+    expect(await page.getByText("couldn't be loaded", { exact: false }).query()).toBeNull();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
 
     await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(1);

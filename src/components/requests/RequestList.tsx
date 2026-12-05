@@ -23,14 +23,16 @@ import { RequestEditDialog } from './RequestEditDialog';
 
 /**
  * The books of the package about to be deleted: being loaded, loaded (with
- * the contents revision they were shown at), or unknown (a tossed request has
- * no package, or loading failed; the delete then goes without books, which
- * the server refuses if there are any).
+ * the contents revision they were shown at), none (a tossed request has no
+ * package), or failed to load (the volunteer can retry). Without books
+ * loaded, the delete goes without them, which the server refuses if there
+ * are any.
  */
 type DeleteContents =
   | { status: 'loading' }
   | { status: 'loaded'; items: PackageItem[]; revision: number }
-  | { status: 'unknown' };
+  | { status: 'none' }
+  | { status: 'failed' };
 
 const DELETE_FAILED_MESSAGE = 'The request could not be deleted. Try again.';
 
@@ -164,7 +166,7 @@ export function RequestList({
         // Only a 5xx or an unreadable answer is reported: a 404 (deleted
         // elsewhere) or 409 (tossed since) is the delete's to explain.
         reportUnexpectedError('RequestList.deleteBooks', error);
-        if (deleteLoad.current === load) setDeleteContents({ status: 'unknown' });
+        if (deleteLoad.current === load) setDeleteContents({ status: 'failed' });
       }
     );
   };
@@ -178,7 +180,7 @@ export function RequestList({
       // No package to load (the server would refuse, 409); this also drops
       // any load still in flight from an earlier opening.
       deleteLoad.current++;
-      setDeleteContents({ status: 'unknown' });
+      setDeleteContents({ status: 'none' });
     } else {
       loadDeleteContents(request.code);
     }
@@ -348,6 +350,25 @@ export function RequestList({
                   : 'Are you sure you want to delete this request? This action cannot be undone.'}
             </DialogDescription>
           </DialogHeader>
+
+          {deleteContents.status === 'failed' && (
+            <Alert>
+              <AlertDescription className="flex items-center justify-between gap-2">
+                <span>
+                  The package's books couldn't be loaded. Retry to see them: without them, Delete
+                  works only if the request has no books.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => requestToDelete !== null && loadDeleteContents(requestToDelete)}
+                  disabled={deleteRequestMutation.isPending}
+                >
+                  Retry
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
 
           {books.length > 0 && (
             <ul className="max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-sm">
