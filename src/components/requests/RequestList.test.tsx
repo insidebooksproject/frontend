@@ -656,6 +656,24 @@ describe('RequestList', () => {
     expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', 6);
   });
 
+  it.each([
+    [
+      'tossed at another station (409)',
+      new ApiError(409, 'Request was tossed, so it has no package.', {
+        detail: 'Request was tossed, so it has no package.',
+      }),
+    ],
+    ['gone (404)', new ApiError(404, 'Request not found.', { detail: 'Request not found.' })],
+  ])('offers no retry for a package the server says is %s', async (_, error) => {
+    vi.mocked(getPackage).mockRejectedValue(error);
+    await openDeleteDialog();
+
+    await expect.element(page.getByText(/are you sure/i)).toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+    expect(await page.getByText("couldn't be loaded", { exact: false }).query()).toBeNull();
+    expect(await page.getByRole('button', { name: 'Retry' }).query()).toBeNull();
+  });
+
   it('deletes a request without books when its package cannot be loaded', async () => {
     vi.mocked(getPackage).mockRejectedValue(new ApiError(409, 'Request was tossed.'));
     vi.mocked(deleteRequest).mockResolvedValue(undefined);

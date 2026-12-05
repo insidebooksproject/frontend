@@ -24,7 +24,8 @@ import { RequestEditDialog } from './RequestEditDialog';
 /**
  * The books of the package about to be deleted: being loaded, loaded (with
  * the contents revision they were shown at), none (a tossed request has no
- * package), or failed to load (the volunteer can retry). Without books
+ * package; nor has one the server says was tossed or is gone), or failed to
+ * load (the volunteer can retry). Without books
  * loaded, the delete goes without them, which the server refuses if there
  * are any.
  */
@@ -166,7 +167,13 @@ export function RequestList({
         // Only a 5xx or an unreadable answer is reported: a 404 (deleted
         // elsewhere) or 409 (tossed since) is the delete's to explain.
         reportUnexpectedError('RequestList.deleteBooks', error);
-        if (deleteLoad.current === load) setDeleteContents({ status: 'failed' });
+        if (deleteLoad.current !== load) return;
+        // A 409 (tossed at another station: no package) or a 404 (gone) is
+        // an answer, which a retry would only repeat: no books to show. The
+        // plain delete then goes, or meets the 404 itself.
+        const answered =
+          error instanceof ApiError && (error.status === 409 || error.status === 404);
+        setDeleteContents({ status: answered ? 'none' : 'failed' });
       }
     );
   };
