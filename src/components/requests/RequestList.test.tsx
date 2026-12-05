@@ -399,6 +399,68 @@ describe('RequestList', () => {
     expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-1', undefined);
   });
 
+  it("doesn't load books for a tossed request", async () => {
+    vi.mocked(deleteRequest).mockResolvedValue(undefined);
+    await render(
+      <QueryWrapper>
+        <RequestList requests={[mockRequests[1]]} jurisdiction="Texas" inmateId={12345} />
+      </QueryWrapper>
+    );
+
+    await page.getByRole('button', { name: /delete request/i }).click();
+    await expect.element(page.getByText(/are you sure/i)).toBeInTheDocument();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+
+    await expect.poll(() => vi.mocked(deleteRequest).mock.calls.length).toBe(1);
+    expect(deleteRequest).toHaveBeenCalledWith('TEX-12345-2', undefined);
+    expect(getPackage).not.toHaveBeenCalled();
+  });
+
+  it('reports a books load that failed on the server, and not a refused one', async () => {
+    const realFetch = window.fetch;
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    window.fetch = fetchSpy;
+    resetErrorReporting();
+    const request = { method: 'GET', route: '/requests/:id', operation: 'api.packages.get' };
+    try {
+      vi.mocked(getPackage)
+        .mockRejectedValueOnce(new ApiError(500, 'Internal Server Error', undefined, request))
+        .mockRejectedValueOnce(
+          new ApiError(
+            409,
+            'Request was tossed, so it has no package.',
+            { detail: 'Request was tossed, so it has no package.' },
+            request
+          )
+        );
+      await openDeleteDialog();
+      // Without its books, the delete still goes (the server refuses it if
+      // there are any).
+      await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+      await page.getByRole('button', { name: /cancel/i }).click();
+      await page.getByRole('button', { name: /delete request/i }).click();
+      await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+
+      expect(getPackage).toHaveBeenCalledTimes(2);
+      const reports = fetchSpy.mock.calls
+        .filter(([url]) => url === '/api/client-errors')
+        .map(([, init]) => JSON.parse(init.body));
+      expect(reports).toEqual([
+        expect.objectContaining({
+          logger: 'api.packages.get',
+          msg: 'GET /api/requests/:id failed with 500',
+          data: expect.objectContaining({
+            status: 500,
+            operation: 'api.packages.get',
+            hook: 'RequestList.deleteBooks',
+          }),
+        }),
+      ]);
+    } finally {
+      window.fetch = realFetch;
+    }
+  });
+
   it('should not show print button for tossed requests', async () => {
     await render(
       <QueryWrapper>

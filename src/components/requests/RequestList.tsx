@@ -146,17 +146,27 @@ export function RequestList({
           revision: pkg.request.contents_revision,
         });
       },
-      () => {
+      (error) => {
+        // Only a 5xx or an unreadable answer is reported: a 404 (deleted
+        // elsewhere) or 409 (tossed since) is the delete's to explain.
+        reportUnexpectedError('RequestList.deleteBooks', error);
         if (deleteLoad.current === load) setDeleteContents({ status: 'unknown' });
       }
     );
   };
 
-  const handleDeleteClick = (code: string) => {
+  const handleDeleteClick = (request: Request) => {
     deleteRequestMutation.reset();
-    setRequestToDelete(code);
+    setRequestToDelete(request.code);
     setDeleteDialogOpen(true);
-    loadDeleteContents(code);
+    if (request.action === 'Tossed') {
+      // No package to load (the server would refuse, 409); this also drops
+      // any load still in flight from an earlier opening.
+      deleteLoad.current++;
+      setDeleteContents({ status: 'unknown' });
+    } else {
+      loadDeleteContents(request.code);
+    }
   };
 
   const books = deleteContents.status === 'loaded' ? deleteContents.items : [];
@@ -268,7 +278,7 @@ export function RequestList({
                         size="sm"
                         variant="outline"
                         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                        onClick={() => handleDeleteClick(request.code)}
+                        onClick={() => handleDeleteClick(request)}
                         disabled={deleteRequestMutation.isPending}
                         aria-label="Delete request"
                       >
