@@ -541,10 +541,11 @@ describe('RequestList', () => {
     });
 
     it('says it in a toast when the row went while the DELETE was in flight', async () => {
+      const refusal = new ApiError(409, detail, { detail });
       let refuse: () => void = () => {};
       vi.mocked(deleteRequest).mockReturnValue(
         new Promise<void>((_, reject) => {
-          refuse = () => reject(new ApiError(409, detail, { detail }));
+          refuse = () => reject(refusal);
         })
       );
       const show = await openWithRow();
@@ -558,14 +559,18 @@ describe('RequestList', () => {
 
       await expect.poll(() => vi.mocked(toast.error).mock.calls).toEqual([[detail]]);
       await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      // Rule 1 of docs/error-reporting.md: the refusal the volunteer sees is logged.
+      expect(console.error).toHaveBeenCalledWith('Failed to delete request:', refusal);
     });
 
     it('says it in a toast when the row goes while the dialog shows it', async () => {
-      vi.mocked(deleteRequest).mockRejectedValue(new ApiError(409, detail, { detail }));
+      const refusal = new ApiError(409, detail, { detail });
+      vi.mocked(deleteRequest).mockRejectedValue(refusal);
       const show = await openWithRow();
       await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
       await expect.element(page.getByText(detail)).toBeInTheDocument();
       expect(toast.error).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith('Failed to delete request:', refusal);
 
       await show([]);
 
