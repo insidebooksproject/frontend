@@ -510,6 +510,90 @@ describe('RequestList', () => {
     });
   });
 
+  describe('a refusal when a reload drops the row', () => {
+    const detail = "The package's books changed since they were shown; check them and try again.";
+
+    /** Open the list's delete confirmation; returns a function that replaces the list's requests. */
+    async function openWithRow() {
+      const client = createTestQueryClient();
+      function List({ shown }: { shown: Request[] }) {
+        return (
+          <QueryClientProvider client={client}>
+            <RequestList requests={shown} jurisdiction="Texas" inmateId={12345} />
+          </QueryClientProvider>
+        );
+      }
+      const screen = await render(<List shown={[mockRequests[0]]} />);
+      await page.getByRole('button', { name: /delete request/i }).click();
+      await expect
+        .element(page.getByRole('button', { name: 'Delete request and 1 book' }))
+        .toBeEnabled();
+      return (shown: Request[]) => screen.rerender(<List shown={shown} />);
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(getPackage).mockResolvedValue(packageWith([book(1, 'Dune')], 1));
+    });
+
+    afterEach(() => {
+      vi.mocked(console.error).mockRestore();
+    });
+
+    it('says it in a toast when the row went while the DELETE was in flight', async () => {
+      const refusal = new ApiError(409, detail, { detail });
+      let refuse: () => void = () => {};
+      vi.mocked(deleteRequest).mockReturnValue(
+        new Promise<void>((_, reject) => {
+          refuse = () => reject(refusal);
+        })
+      );
+      const show = await openWithRow();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.element(page.getByRole('button', { name: 'Deleting...' })).toBeInTheDocument();
+
+      // A stale reload drops the row; the dialog waits for the answer.
+      await show([]);
+      await expect.element(page.getByRole('dialog', { name: 'Delete Request' })).toBeVisible();
+      refuse();
+
+      await expect.poll(() => vi.mocked(toast.error).mock.calls).toEqual([[detail]]);
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      // Rule 1 of docs/error-reporting.md: the refusal the volunteer sees is logged.
+      expect(console.error).toHaveBeenCalledWith('Failed to delete request:', refusal);
+    });
+
+    it('says it in a toast when the row goes while the dialog shows it', async () => {
+      const refusal = new ApiError(409, detail, { detail });
+      vi.mocked(deleteRequest).mockRejectedValue(refusal);
+      const show = await openWithRow();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.element(page.getByText(detail)).toBeInTheDocument();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith('Failed to delete request:', refusal);
+
+      await show([]);
+
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(detail);
+    });
+
+    it("doesn't say it again once the volunteer has closed the dialog", async () => {
+      vi.mocked(deleteRequest).mockRejectedValue(new ApiError(409, detail, { detail }));
+      const show = await openWithRow();
+      await page.getByRole('button', { name: 'Delete request and 1 book' }).click();
+      await expect.element(page.getByText(detail)).toBeInTheDocument();
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+
+      await show([]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
   describe('while the delete is in flight', () => {
     const dismissals: [string, () => Promise<unknown>][] = [
       ['Escape', () => userEvent.keyboard('{Escape}')],
@@ -755,6 +839,8 @@ describe('RequestList', () => {
       await expect.poll(() => loads).toBe(2);
       await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
       await expect.element(page.getByText(/no requests yet/i)).toBeInTheDocument();
+      // The row's going answers it: no toast saying it couldn't be confirmed.
+      expect(toast.error).not.toHaveBeenCalled();
     });
 
     it("doesn't reopen by itself when a stale list shows the request again", async () => {

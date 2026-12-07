@@ -222,13 +222,25 @@ export function RequestList({
   // The list may reload without the request (deleted after all, by an
   // unconfirmed delete or at another station): the dialog goes with its row.
   const deleteRowShown = requests.some((request) => request.code === requestToDelete);
-  const { reset: resetDeleteMutation } = deleteRequestMutation;
+  const { reset: resetDeleteMutation, error: deleteError } = deleteRequestMutation;
 
   // And its state goes too, with any books load still to come: a later
   // (stale) list showing the request again must not reopen the dialog. Not
   // while its DELETE is in flight: the answer still belongs to it.
   useEffect(() => {
     if (requestToDelete === null || deleteRowShown || deleteInFlight) return;
+    // A refusal the open dialog was showing (or about to show: a stale
+    // reload dropped the row while the DELETE was in flight) would go with
+    // it, its reason unread: say it in a toast instead. Not a 404, already
+    // toasted, nor an unconfirmed delete, which the row's going answers.
+    if (
+      deleteDialogOpen &&
+      deleteError &&
+      !isNotFound(deleteError) &&
+      !writeMayHaveLanded(deleteError)
+    ) {
+      toast.error(deleteErrorMessage(deleteError));
+    }
     deleteLoad.current++;
     deleteOpening.current++;
     deleteFor.current = null;
@@ -237,7 +249,14 @@ export function RequestList({
     setRequestToDelete(null);
     setDeleteContents({ status: 'loading' });
     resetDeleteMutation();
-  }, [requestToDelete, deleteRowShown, deleteInFlight, resetDeleteMutation]);
+  }, [
+    requestToDelete,
+    deleteRowShown,
+    deleteInFlight,
+    deleteDialogOpen,
+    deleteError,
+    resetDeleteMutation,
+  ]);
 
   // The list going away (another inmate) ends the confirmation too.
   useEffect(
